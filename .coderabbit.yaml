@@ -10,6 +10,9 @@ reviews:
   auto_review:
     enabled: true
     auto_incremental_review: false
+    # Reviews pull requests into these branches as well as into master.
+    base_branches:
+      - ^port/patchright$
   # Each of these can push commits or open pull requests.
   finishing_touches:
     autofix:
