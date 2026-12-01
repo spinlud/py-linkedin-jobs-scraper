@@ -1,0 +1,7 @@
+goto 429 raised: Page.goto: net::ERR_HTTP_RESPONSE_CODE_FAILURE at http://127.0.0.1:61569/doc429
+page.url chrome-error://chromewebdata/
+in page ['chrome-error://chromewebdata/', 'chromewebdata', 'complete', 429]
+after click: page.url chrome-error://chromewebdata/ ['chrome-error://chromewebdata/', 429]
+evaluate 0: 2.82s -> Error: Page.evaluate: Execution context was destroyed, most likely because of a navigation.
+evaluate 1: 0.01s -> /slow
+evaluate 2: 0.00s -> /slow

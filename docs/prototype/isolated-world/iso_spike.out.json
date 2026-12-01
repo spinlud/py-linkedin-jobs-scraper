@@ -1,0 +1,247 @@
+{
+ "mode": "raw",
+ "page_global_isolated": "undefined",
+ "page_global_main": "number",
+ "resources": [
+  true,
+  1
+ ],
+ "page_ua": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/158.0.0.0 Safari/537.36",
+ "page_brands": [
+  {
+   "brand": "Chromium",
+   "version": "158"
+  },
+  {
+   "brand": "Not.A/Brand",
+   "version": "24"
+  },
+  {
+   "brand": "Google Chrome",
+   "version": "158"
+  }
+ ],
+ "worker": "{\"ua\":\"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/158.0.0.0 Safari/537.36\",\"brands\":[{\"brand\":\"Chromium\",\"version\":\"158\"},{\"brand\":\"Not.A/Brand\",\"version\":\"24\"},{\"brand\":\"Google Chrome\",\"version\":\"158\"}]}",
+ "clicked_dataset": "b",
+ "tabs_after_click": [
+  1,
+  2,
+  [
+   "http://127.0.0.1:61494/",
+   "http://127.0.0.1:61494/other"
+  ]
+ ],
+ "new_tab_ua": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/158.0.0.0 Safari/537.36",
+ "new_tab_brands": [
+  {
+   "brand": "Chromium",
+   "version": "158"
+  },
+  {
+   "brand": "Not.A/Brand",
+   "version": "24"
+  },
+  {
+   "brand": "Google Chrome",
+   "version": "158"
+  }
+ ],
+ "editor": [
+  true,
+  "Rome"
+ ],
+ "doc429_goto": "Page.goto: net::ERR_HTTP_RESPONSE_CODE_FAILURE at http://127.0.0.1:61494/doc429",
+ "doc429_url": "http://127.0.0.1:61494/",
+ "doc429_status": 429,
+ "polling_during_navigation": [
+  "evaluate-timeout",
+  "Error:Page.evaluate: Execution context was destroyed, most likely because of a navigation.",
+  "/slow:True"
+ ],
+ "cookies_api": [],
+ "headers": {
+  "/": {
+   "sec-ch-ua": "\"Chromium\";v=\"158\", \"Not.A/Brand\";v=\"24\", \"Google Chrome\";v=\"158\"",
+   "sec-ch-ua-platform": "\"macOS\"",
+   "user-agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/158.0.0.0 Safari/537.36"
+  },
+  "/r429": {
+   "sec-ch-ua-platform": "\"macOS\"",
+   "user-agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/158.0.0.0 Safari/537.36",
+   "sec-ch-ua": "\"Chromium\";v=\"158\", \"Not.A/Brand\";v=\"24\", \"Google Chrome\";v=\"158\""
+  },
+  "/from-worker": {
+   "user-agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/158.0.0.0 Safari/537.36"
+  },
+  "/other": {
+   "sec-ch-ua": "\"Chromium\";v=\"158\", \"Not.A/Brand\";v=\"24\", \"Google Chrome\";v=\"158\"",
+   "sec-ch-ua-platform": "\"macOS\"",
+   "user-agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/158.0.0.0 Safari/537.36"
+  }
+ }
+}
+{
+ "mode": "flag",
+ "page_global_isolated": "undefined",
+ "page_global_main": "number",
+ "resources": [
+  true,
+  1
+ ],
+ "page_ua": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
+ "page_brands": [
+  {
+   "brand": "Chromium",
+   "version": "158"
+  },
+  {
+   "brand": "Not.A/Brand",
+   "version": "24"
+  },
+  {
+   "brand": "Google Chrome",
+   "version": "158"
+  }
+ ],
+ "worker": "{\"ua\":\"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36\",\"brands\":[{\"brand\":\"Chromium\",\"version\":\"158\"},{\"brand\":\"Not.A/Brand\",\"version\":\"24\"},{\"brand\":\"Google Chrome\",\"version\":\"158\"}]}",
+ "clicked_dataset": "b",
+ "tabs_after_click": [
+  1,
+  2,
+  [
+   "http://127.0.0.1:61494/",
+   "http://127.0.0.1:61494/other"
+  ]
+ ],
+ "new_tab_ua": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
+ "new_tab_brands": [
+  {
+   "brand": "Chromium",
+   "version": "158"
+  },
+  {
+   "brand": "Not.A/Brand",
+   "version": "24"
+  },
+  {
+   "brand": "Google Chrome",
+   "version": "158"
+  }
+ ],
+ "editor": [
+  true,
+  "Rome"
+ ],
+ "doc429_goto": "Page.goto: net::ERR_HTTP_RESPONSE_CODE_FAILURE at http://127.0.0.1:61494/doc429",
+ "doc429_url": "http://127.0.0.1:61494/",
+ "doc429_status": 429,
+ "polling_during_navigation": [
+  "evaluate-timeout",
+  "Error:Page.evaluate: Execution context was destroyed, most likely because of a navigation.",
+  "/slow:True"
+ ],
+ "cookies_api": [],
+ "headers": {
+  "/": {
+   "sec-ch-ua": "\"Chromium\";v=\"158\", \"Not.A/Brand\";v=\"24\", \"Google Chrome\";v=\"158\"",
+   "sec-ch-ua-platform": "\"macOS\"",
+   "user-agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36"
+  },
+  "/r429": {
+   "sec-ch-ua-platform": "\"macOS\"",
+   "user-agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
+   "sec-ch-ua": "\"Chromium\";v=\"158\", \"Not.A/Brand\";v=\"24\", \"Google Chrome\";v=\"158\""
+  },
+  "/from-worker": {
+   "user-agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36"
+  },
+  "/other": {
+   "sec-ch-ua": "\"Chromium\";v=\"158\", \"Not.A/Brand\";v=\"24\", \"Google Chrome\";v=\"158\"",
+   "sec-ch-ua-platform": "\"macOS\"",
+   "user-agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36"
+  }
+ }
+}
+{
+ "mode": "flag+cdp",
+ "async_script_hints": true,
+ "page_global_isolated": "undefined",
+ "page_global_main": "number",
+ "resources": [
+  true,
+  1
+ ],
+ "page_ua": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
+ "page_brands": [
+  {
+   "brand": "Chromium",
+   "version": "158"
+  },
+  {
+   "brand": "Not.A/Brand",
+   "version": "24"
+  },
+  {
+   "brand": "Google Chrome",
+   "version": "158"
+  }
+ ],
+ "worker": "{\"ua\":\"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36\",\"brands\":[{\"brand\":\"Chromium\",\"version\":\"158\"},{\"brand\":\"Not.A/Brand\",\"version\":\"24\"},{\"brand\":\"Google Chrome\",\"version\":\"158\"}]}",
+ "clicked_dataset": "b",
+ "tabs_after_click": [
+  1,
+  2,
+  [
+   "http://127.0.0.1:61494/",
+   "http://127.0.0.1:61494/other"
+  ]
+ ],
+ "new_tab_ua": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
+ "new_tab_brands": [
+  {
+   "brand": "Chromium",
+   "version": "158"
+  },
+  {
+   "brand": "Not.A/Brand",
+   "version": "24"
+  },
+  {
+   "brand": "Google Chrome",
+   "version": "158"
+  }
+ ],
+ "editor": [
+  true,
+  "Rome"
+ ],
+ "doc429_goto": "Page.goto: net::ERR_HTTP_RESPONSE_CODE_FAILURE at http://127.0.0.1:61494/doc429",
+ "doc429_url": "http://127.0.0.1:61494/",
+ "doc429_status": 429,
+ "polling_during_navigation": [
+  "evaluate-timeout",
+  "Error:Page.evaluate: Execution context was destroyed, most likely because of a navigation.",
+  "/slow:True"
+ ],
+ "cookies_api": [],
+ "headers": {
+  "/": {
+   "sec-ch-ua": "\"Chromium\";v=\"158\", \"Not.A/Brand\";v=\"24\", \"Google Chrome\";v=\"158\"",
+   "sec-ch-ua-platform": "\"macOS\"",
+   "user-agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36"
+  },
+  "/r429": {
+   "sec-ch-ua-platform": "\"macOS\"",
+   "user-agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
+   "sec-ch-ua": "\"Chromium\";v=\"158\", \"Not.A/Brand\";v=\"24\", \"Google Chrome\";v=\"158\""
+  },
+  "/from-worker": {
+   "user-agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36"
+  },
+  "/other": {
+   "sec-ch-ua": "\"Chromium\";v=\"158\", \"Not.A/Brand\";v=\"24\", \"Google Chrome\";v=\"158\"",
+   "sec-ch-ua-platform": "\"macOS\"",
+   "user-agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36"
+  }
+ }
+}
