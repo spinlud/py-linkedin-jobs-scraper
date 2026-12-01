@@ -122,13 +122,21 @@ class SignedInBrowser(FakePage):
         self.context.tabs.append(tab)
         return tab
 
+    def open_popup_on(self, url: str) -> SignedInBrowser:
+        """A tab this page opens, on the given url."""
+        popup = SignedInBrowser(self.calls)
+        popup.context = self.context
+        popup.url = url
+        self.open_popup(popup)
+        return popup
+
 
 class ApplyButtonBrowser(SignedInBrowser):
     """The job's apply button opens its external site in a second tab."""
 
     def answer(self, script: str, arg: object) -> object:
         if 'applyBtn.click()' in script:
-            self.open_tab(APPLY_URL)
+            self.open_popup_on(APPLY_URL)
             return True
         return super().answer(script, arg)
 

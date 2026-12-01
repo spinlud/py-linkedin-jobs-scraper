@@ -118,10 +118,6 @@ SESSION_WAIT_TIMEOUT = 10
 # so this wait has to tolerate a slow first paint.
 CONTAINER_WAIT_TIMEOUT = 15
 
-# How long the apply button has to open a tab; a button that opens none sends the page itself
-# elsewhere, or nowhere
-NEW_TAB_TIMEOUT = 1
-
 # How often a polling loop asks the page again
 
 POLL_INTERVAL = 0.1
@@ -1401,9 +1397,19 @@ class AuthenticatedStrategy:
         Click the apply button and read the url of the tab it opens, closing that tab
         :param tag: str
         :param page: Page the results or single job page, left on screen
-        :param timeout: float seconds for the tab to leave about:blank
+        :param timeout: float seconds for the tab to open and reach the apply site
         :return: ApplyLinkFound | Failure
         """
+
+        source_url = page.url
+        # Only a tab this click opens is read: any other tab may be the user's own
+        popups: list[Page] = []
+
+        # A function rather than popups.append: Playwright stores its wrapper on the listener
+        def on_popup(popup: Page) -> None:
+            popups.append(popup)
+
+        page.on('popup', on_popup)
 
         try:
             debug(tag, 'Evaluating selectors', [Selectors.applyBtn])
@@ -1428,34 +1434,30 @@ class AuthenticatedStrategy:
 
             debug(tag, 'Try extracting apply link')
 
+            # A tab opened on a url is reported once that url starts to answer, which a slow
+            # site takes its time over
             deadline = Deadline(timeout)
-            no_tab_deadline = Deadline(NEW_TAB_TIMEOUT)
-            has_tab = False
 
             while not deadline.is_past():
-                for tab in page.context.pages:
-                    if tab is page:
-                        continue
-
-                    has_tab = True
-
-                    # A tab opens on about:blank, then navigates to where the button sends it
-                    if tab.url and tab.url != 'about:blank':
-                        apply_link = tab.url
-                        await tab.close()
+                for popup in popups:
+                    # A tab can show about:blank, or the page it was opened from, before it goes
+                    # where the button sends it
+                    if popup.url not in ('', 'about:blank', source_url):
+                        apply_link = popup.url
+                        await popup.close()
                         return {'success': True, 'apply_link': apply_link}
-
-                if not has_tab and no_tab_deadline.is_past():
-                    return {'success': False, 'error': 'No tab'}
 
                 await asyncio.sleep(POLL_INTERVAL)
 
-            warn(tag, 'Failed to extract apply link: timeout')
-            return {'success': False, 'error': 'Timeout'}
+            error = 'Timeout' if popups else 'No tab'
+            warn(tag, 'Failed to extract apply link:', error)
+            return {'success': False, 'error': error}
         except BROWSER_ERRORS as e:
             # It costs the apply link, not the job
             warn(tag, 'Failed to extract apply link', e)
             return {'success': False, 'error': str(e)}
+        finally:
+            page.remove_listener('popup', on_popup)
 
     @staticmethod
     async def _resolve_apply_link(tag: str, page: Page, details: JobDetails) -> str:
@@ -1608,14 +1610,17 @@ class AuthenticatedStrategy:
 
         # The page settles on either the job's detail components or its own "job not found"
         # message; anything else (a throttle that outlasted the backoff, a page that never
-        # rendered) says nothing about whether the job exists
+        # rendered) says nothing about whether the job exists. The last state read is the one
+        # the page settled on.
+        states: list[SingleJobState | None] = []
+
         async def has_job(p: Page) -> bool:
-            return (
+            states.append(
                 await AuthenticatedStrategy._wait_for_single_job(
                     p, job_id, SINGLE_JOB_PANEL_TIMEOUT
                 )
-                is not None
             )
+            return states[-1] is not None
 
         if not await self._open_and_wait(page, tag, url, has_job):
             if await AuthenticatedStrategy._is_throttled(page):
@@ -1627,7 +1632,7 @@ class AuthenticatedStrategy:
             debug(tag, await AuthenticatedStrategy._describe_page(page))
             return
 
-        if await AuthenticatedStrategy._wait_for_single_job(page, job_id, 0) == 'not-found':
+        if states[-1] == 'not-found':
             warn(tag, f'Job {job_id} not found or no longer available')
             await self.emit(Events.NOT_FOUND, EventNotFound(job_id=job_id))
             return

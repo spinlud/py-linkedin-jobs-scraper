@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import importlib
 import logging
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Callable, Sequence
 from contextlib import asynccontextmanager
 
 import pytest
@@ -87,6 +87,7 @@ class FakePage:
         # The isolated_context of every evaluate, None when it was left to its default
         self.worlds: list[bool | None] = []
         self.closed = False
+        self.popup_listeners: list[Callable[[FakePage], object]] = []
 
     async def goto(self, url: str, wait_until: str | None = None) -> None:
         self.navigate(url)
@@ -102,6 +103,23 @@ class FakePage:
 
     def is_closed(self) -> bool:
         return self.closed
+
+    def on(self, event: str, listener: Callable[[FakePage], object]) -> None:
+        assert event == 'popup'
+        # Playwright stores its wrapper on the listener, which a builtin method cannot carry
+        # ruff: ignore[B010] an attribute set the way Playwright sets it, on any callable
+        setattr(listener, '_pw_impl_instance_', listener)
+        self.popup_listeners.append(listener)
+
+    def remove_listener(self, event: str, listener: Callable[[FakePage], object]) -> None:
+        assert event == 'popup'
+        self.popup_listeners.remove(listener)
+
+    def open_popup(self, popup: FakePage) -> None:
+        """A tab this page opens, as a click on a link to a new window does."""
+        self.context.tabs.append(popup)
+        for listener in list(self.popup_listeners):
+            listener(popup)
 
     async def close(self) -> None:
         self.closed = True

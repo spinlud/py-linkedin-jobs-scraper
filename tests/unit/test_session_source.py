@@ -11,6 +11,7 @@ import asyncio
 import importlib
 import logging
 import stat
+import threading
 from collections.abc import AsyncIterator, Callable, Coroutine
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -460,6 +461,27 @@ def test_sign_in_failing_launch_removes_created_dirs(home: Path) -> None:
     with pytest.raises(BrowserLaunchBlocked):
         login_module.sign_in()
 
+    assert not (home / '.lijs').exists()
+
+
+def test_sign_in_removes_created_dirs_off_the_event_loop(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    removed_on: list[int] = []
+    remove = session_source_module.remove_created_profile_dirs
+
+    def recording_remove(created: list[Path]) -> None:
+        removed_on.append(threading.get_ident())
+        remove(created)
+
+    monkeypatch.setattr(login_module, 'remove_created_profile_dirs', recording_remove)
+
+    with pytest.raises(BrowserLaunchBlocked):
+        login_module.sign_in()
+
+    # A whole Chrome profile takes a while to delete, and the loop may be serving other tasks
+    assert removed_on
+    assert threading.get_ident() not in removed_on
     assert not (home / '.lijs').exists()
 
 

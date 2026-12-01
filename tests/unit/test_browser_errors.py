@@ -203,7 +203,7 @@ def test_an_apply_tab_that_never_leaves_about_blank_costs_the_apply_link_and_not
     class BlankTabBrowser(SignedInBrowser):
         def answer(self, script: str, arg: object) -> object:
             if 'applyBtn.click()' in script:
-                self.open_tab('about:blank')
+                self.open_popup_on('about:blank')
                 return True
             return super().answer(script, arg)
 
@@ -239,7 +239,7 @@ def test_a_type_error_while_looking_for_the_apply_link_is_an_error_event(
             if 'applyBtn.click()' in script:
                 tab = BuggyTab(self.calls)
                 tab.context = self.context
-                self.context.tabs.append(tab)
+                self.open_popup(tab)
                 return True
             return super().answer(script, arg)
 
@@ -327,10 +327,20 @@ def test_navigate_tolerates_the_error_page_chrome_shows_for_a_failed_response() 
     asyncio.run(navigate(page, 'https://www.linkedin.com/feed/'))  # type: ignore[arg-type]  # a fake page
 
 
-def test_navigate_leaves_a_response_that_never_starts_to_the_page_checks() -> None:
-    page = FailingNavigationPage('Page.goto: Timeout 20000ms exceeded.', PlaywrightTimeoutError)
+@pytest.mark.parametrize(
+    'message, failure',
+    [
+        ('Page.goto: Timeout 20000ms exceeded.', PlaywrightTimeoutError),
+        ('Page.goto: net::ERR_ABORTED at https://www.linkedin.com/feed/', Error),
+    ],
+)
+def test_navigate_raises_a_navigation_that_leaves_the_previous_page_on_screen(
+    message: str, failure: type[Error]
+) -> None:
+    page = FailingNavigationPage(message, failure)
 
-    asyncio.run(navigate(page, 'https://www.linkedin.com/feed/'))  # type: ignore[arg-type]  # a fake page
+    with pytest.raises(failure):
+        asyncio.run(navigate(page, 'https://www.linkedin.com/feed/'))  # type: ignore[arg-type]  # a fake page
 
 
 def test_navigate_raises_a_browser_that_has_closed() -> None:

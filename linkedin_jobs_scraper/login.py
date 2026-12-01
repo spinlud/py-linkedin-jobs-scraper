@@ -172,7 +172,8 @@ async def sign_in_async(
         return credentials
     finally:
         if credentials is None:
-            remove_created_profile_dirs(created_dirs)
+            # A whole Chrome profile takes a while to delete, so it is done off the event loop
+            await asyncio.to_thread(remove_created_profile_dirs, created_dirs)
 
 
 def sign_in(chrome_user_data_dir: str | Path | None = None) -> dict[str, str | None] | None:

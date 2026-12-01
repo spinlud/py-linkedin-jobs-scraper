@@ -13,7 +13,6 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from patchright.async_api import BrowserContext, Error, Page, Playwright, async_playwright
-from patchright.async_api import TimeoutError as PlaywrightTimeoutError
 
 from .logger import debug, warn
 from .page_script import as_str, run_script
@@ -25,6 +24,10 @@ __all__ = [
     'navigate',
     'open_browser',
 ]
+
+# The error Chrome reports for a response it replaced with its own error page, which still
+# reports the response's status
+RESPONSE_ERROR_PAGE = 'net::ERR_HTTP_RESPONSE_CODE_FAILURE'
 
 # Chrome advertises its headless mode in the User-Agent, both in the HTTP header and in
 # navigator.userAgent. LinkedIn sees that token on every request carrying the session
@@ -190,9 +193,9 @@ async def navigate(page: Page, url: str) -> None:
     The page is not waited for: what a caller needs from it is waited for by the caller. A
     response Chrome replaces with its own error page, such as the HTTP 429 with an empty body
     LinkedIn answers a fast run with, is not an error here: the page on screen still reports
-    its status, and the caller reads it from there. Neither is a response that does not start
-    within the navigation timeout: the caller's wait for its page fails as for a page that
-    never renders. Any other failure, the browser closing among them, is raised.
+    its status, and the caller reads it from there. Any other failure is raised: a navigation
+    that times out or is aborted leaves the previous page on screen, which no caller may take
+    for the one it asked for.
 
     :param page: Page
     :param url: str
@@ -201,9 +204,7 @@ async def navigate(page: Page, url: str) -> None:
 
     try:
         await page.goto(url, wait_until='commit')
-    except PlaywrightTimeoutError as e:
-        debug('The navigation got no response in time', url, e.message.splitlines()[0])
     except Error as e:
-        if 'net::ERR_' not in e.message:
+        if RESPONSE_ERROR_PAGE not in e.message:
             raise
         debug('The navigation ended on an error page', url, e.message.splitlines()[0])
