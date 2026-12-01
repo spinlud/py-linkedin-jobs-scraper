@@ -7,7 +7,7 @@ name = "linkedin-jobs-scraper"
 version = "9.1.1"
 description = "Scrape public available jobs on Linkedin using headless browser"
 readme = "README.md"
-authors = [{ name = "Ludovico Fabbri", email = "ludovico.fabbri@gmail.com" }]
+authors = [{ name = "spinlud" }]
 license = "MIT"
 requires-python = ">=3.10"
 dependencies = ["selenium>=4.51.0", "urllib3>=2.6.3"]
