@@ -3,17 +3,13 @@ never mistaken for that."""
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Callable
-from http.client import BadStatusLine, RemoteDisconnected
 from itertools import count
 from pathlib import Path
-from unittest.mock import MagicMock
 
 import pytest
-from selenium import webdriver
-from selenium.common.exceptions import InvalidSessionIdException
-from urllib3.connectionpool import HTTPConnectionPool
-from urllib3.exceptions import MaxRetryError, ProtocolError
+from patchright.async_api import TimeoutError as PlaywrightTimeoutError
 
 from linkedin_jobs_scraper import login
 from linkedin_jobs_scraper.config import Config
@@ -22,12 +18,15 @@ from linkedin_jobs_scraper.exceptions import InvalidCookieException
 from linkedin_jobs_scraper.linkedin_scraper import LinkedinScraper
 from linkedin_jobs_scraper.query import Query, QueryOptions
 from linkedin_jobs_scraper.strategies import authenticated_strategy
-from linkedin_jobs_scraper.utils import chrome_driver, session
+from linkedin_jobs_scraper.utils import browser
+from linkedin_jobs_scraper.utils.browser import Error, navigate, open_browser
 
 from .test_interrupts import (
     JOB_ID,
     ApplyButtonBrowser,
+    Calls,
     EmptyJarBrowser,
+    Failure,
     LeftLinkedinBrowser,
     RememberedBrowser,
     SignedInBrowser,
@@ -35,8 +34,10 @@ from .test_interrupts import (
     StillRenderingBrowser,
     TwoTabsBrowser,
     UnrenderedJobBrowser,
+    install_browsers,
+    install_playwright,
 )
-from .test_job_events import FakeDriver
+from .test_job_events import FakePage, install_fake_clock
 
 
 def bug() -> Exception:
@@ -44,46 +45,14 @@ def bug() -> Exception:
 
 
 def chrome_is_gone() -> Exception:
-    return InvalidSessionIdException('invalid session id')
+    return Error('Target page, context or browser has been closed')
 
 
-def chromedriver_is_gone() -> Exception:
-    return MaxRetryError(HTTPConnectionPool('localhost'), '/session', ConnectionRefusedError())
+def evaluation_times_out() -> Exception:
+    return asyncio.TimeoutError()
 
 
-def chromedriver_goes_away_while_answering() -> Exception:
-    return ProtocolError('Connection aborted.', RemoteDisconnected(''))
-
-
-BROWSER_FAILURES = [chrome_is_gone, chromedriver_is_gone, chromedriver_goes_away_while_answering]
-
-Failure = Callable[[], Exception]
-
-
-class FailingCall:
-    """Raises the failure on the call numbered `at`, counted over every browser it wraps."""
-
-    def __init__(self, at: int, failure: Failure) -> None:
-        self.at = at
-        self.failure = failure
-        self.calls = 0
-        self.failed: str | None = None
-
-    def count(self, name: str) -> None:
-        self.calls += 1
-        if self.calls == self.at:
-            self.failed = name
-            raise self.failure()
-
-
-class FailingBrowser:
-    def __init__(self, call: FailingCall, browser: FakeDriver) -> None:
-        self._call = call
-        self._browser = browser
-
-    def __getattr__(self, name: str) -> object:
-        self._call.count(name)
-        return getattr(self._browser, name)
+BROWSER_FAILURES = [chrome_is_gone, evaluation_times_out]
 
 
 @pytest.fixture(autouse=True)
@@ -91,14 +60,13 @@ def _no_waiting_and_one_credential(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(Config, 'LI_AT_COOKIE', 'session-value')
     monkeypatch.setattr(Config, 'LI_RM_COOKIE', None)
     monkeypatch.setattr(Config, 'LI_BCOOKIE', None)
-    for module in (authenticated_strategy, session, login):
-        monkeypatch.setattr(module, 'sleep', lambda _seconds: None)
+    install_fake_clock(monkeypatch)
     monkeypatch.setattr(authenticated_strategy, 'SINGLE_JOB_PANEL_TIMEOUT', 0.2)
 
 
 def _outcomes(
     monkeypatch: pytest.MonkeyPatch,
-    browser_type: type[FakeDriver],
+    browser_type: type[SignedInBrowser],
     failure: Failure,
     action: Callable[[], str],
 ) -> list[tuple[str, str]]:
@@ -106,27 +74,22 @@ def _outcomes(
     what came of the action: what it returned, or 'raised'."""
     outcomes: list[tuple[str, str]] = []
     for at in count(1):
-        call = FailingCall(at, failure)
-        monkeypatch.setattr(
-            webdriver, 'Chrome', lambda call=call, **_k: FailingBrowser(call, browser_type())
-        )
-        # Looking up the User-Agent is cached for the whole process, and is part of the action
-        monkeypatch.setattr(chrome_driver, '_is_user_agent_resolved', False)
-        monkeypatch.setattr(chrome_driver, '_masked_user_agent', None)
+        calls = Calls(at, failure)
+        install_browsers(monkeypatch, browser_type, calls)
         try:
             outcome = action()
         except type(failure()):
             outcome = 'raised'
-        if call.failed is None:
+        if calls.failed is None:
             assert at > 1, 'the action never called the browser'
             break
-        outcomes.append((call.failed, outcome))
+        outcomes.append((calls.failed, outcome))
     return outcomes
 
 
 def _outcome(scrape: Callable[[LinkedinScraper], None]) -> str:
     errors: list[str] = []
-    scraper = LinkedinScraper(chrome_executable_path='/chromedriver')
+    scraper = LinkedinScraper()
     scraper.on(Events.ERROR, errors.append)
     try:
         scrape(scraper)
@@ -157,7 +120,7 @@ SINGLE_JOB_BROWSERS = [
 
 @pytest.mark.parametrize('browser_type', SINGLE_JOB_BROWSERS)
 def test_a_bug_at_any_browser_call_of_a_single_job_scrape_is_an_error_event(
-    monkeypatch: pytest.MonkeyPatch, browser_type: type[FakeDriver]
+    monkeypatch: pytest.MonkeyPatch, browser_type: type[SignedInBrowser]
 ) -> None:
     outcomes = _outcomes(monkeypatch, browser_type, bug, _scrape_job)
 
@@ -166,7 +129,7 @@ def test_a_bug_at_any_browser_call_of_a_single_job_scrape_is_an_error_event(
 
 @pytest.mark.parametrize('browser_type', [SignedInBrowser, TwoTabsBrowser, EmptyJarBrowser])
 def test_a_bug_at_any_browser_call_of_a_search_is_an_error_event(
-    monkeypatch: pytest.MonkeyPatch, browser_type: type[FakeDriver]
+    monkeypatch: pytest.MonkeyPatch, browser_type: type[SignedInBrowser]
 ) -> None:
     outcomes = _outcomes(monkeypatch, browser_type, bug, _search)
 
@@ -176,12 +139,12 @@ def test_a_bug_at_any_browser_call_of_a_search_is_an_error_event(
 @pytest.mark.parametrize('failure', BROWSER_FAILURES)
 @pytest.mark.parametrize('browser_type', SINGLE_JOB_BROWSERS)
 def test_a_failed_browser_probe_of_a_single_job_scrape_is_no_error_event(
-    monkeypatch: pytest.MonkeyPatch, browser_type: type[FakeDriver], failure: Failure
+    monkeypatch: pytest.MonkeyPatch, browser_type: type[SignedInBrowser], failure: Failure
 ) -> None:
     outcomes = _outcomes(monkeypatch, browser_type, failure, _scrape_job)
 
     error_calls = {call for call, outcome in outcomes if outcome == 'ERROR'}
-    assert error_calls == {'set_page_load_timeout', 'get'}
+    assert error_calls == {'goto'}
 
 
 @pytest.mark.parametrize('failure', BROWSER_FAILURES)
@@ -191,76 +154,63 @@ def test_a_failed_browser_probe_of_a_search_is_no_error_event(
     outcomes = _outcomes(monkeypatch, TwoTabsBrowser, failure, _search)
 
     error_calls = {call for call, outcome in outcomes if outcome == 'ERROR'}
-    assert error_calls == {
-        'set_page_load_timeout',
-        'get',
-        # Reading the handles and going back to the first one
-        'window_handles',
-        'switch_to',
-        # Reading the card, and clicking it
-        'execute_script',
-    }
-    # The applied location too: the location picker tolerates Selenium's own errors only
-    script_outcomes = [outcome for call, outcome in outcomes if call == 'execute_script']
+    assert error_calls == {'goto', 'evaluate'}
+    # Reading the card, and clicking it, and the applied location: no other page script
+    script_outcomes = [outcome for call, outcome in outcomes if call == 'evaluate']
     assert script_outcomes.count('ERROR') <= 3
 
 
-@pytest.mark.parametrize(
-    'failure',
-    [*BROWSER_FAILURES, ConnectionResetError, RemoteDisconnected, lambda: BadStatusLine('')],
-)
 def test_a_browser_that_fails_to_close_is_no_error_event(
-    monkeypatch: pytest.MonkeyPatch, failure: Failure
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    class UnclosableBrowser(SignedInBrowser):
-        def quit(self) -> None:
-            raise failure()
+    chromium = install_playwright(monkeypatch, close_failure=chrome_is_gone)
+    delivered: list[EventData] = []
+    errors: list[str] = []
+    # A headed browser, so that no User-Agent probe is launched
+    scraper = LinkedinScraper(headless=False)
+    scraper.on(Events.DATA, delivered.append)
+    scraper.on(Events.ERROR, errors.append)
 
-    monkeypatch.setattr(webdriver, 'Chrome', lambda **_k: UnclosableBrowser())
+    scraper.scrape_job(JOB_ID)
+    scraper.run(Query(query='engineer', options=QueryOptions(locations=['103350119'], limit=1)))
 
-    assert _scrape_job() == 'no ERROR'
-    assert _search() == 'no ERROR'
+    assert chromium.context.is_closing
+    assert errors == []
+    assert len(delivered) == 2
 
 
-@pytest.mark.parametrize('failure', [*BROWSER_FAILURES, OSError])
+@pytest.mark.parametrize('failure', BROWSER_FAILURES)
 def test_a_browser_that_does_not_start_leaves_the_user_agent_unmasked(
     monkeypatch: pytest.MonkeyPatch, failure: Failure
 ) -> None:
-    def fail_to_start(**_kwargs: object) -> None:
-        raise failure()
+    chromium = install_playwright(monkeypatch, launch_failure=failure)
+    monkeypatch.setattr(browser, '_is_user_agent_resolved', False)
+    monkeypatch.setattr(browser, '_masked_user_agent', None)
 
-    monkeypatch.setattr(webdriver, 'Chrome', fail_to_start)
-    monkeypatch.setattr(chrome_driver, '_is_user_agent_resolved', False)
-    monkeypatch.setattr(chrome_driver, '_masked_user_agent', None)
+    async def open_headless() -> None:
+        async with open_browser(headless=True):
+            pass
 
-    assert chrome_driver.resolve_masked_user_agent('/chromedriver') is None
+    asyncio.run(open_headless())
+
+    assert chromium.args == [['--lang=en-GB', '--window-size=1472,828']]
+    assert not browser._is_user_agent_resolved
 
 
-UNDESCRIBED_TAB = {'type': 'page', 'attached': True, 'targetId': '2'}
-
-
-# Two tabs, so that the search takes one for a leftover to close
-@pytest.mark.parametrize(
-    'targets',
-    [
-        [UNDESCRIBED_TAB, UNDESCRIBED_TAB],
-        [{**UNDESCRIBED_TAB, 'url': 1}, {**UNDESCRIBED_TAB, 'url': 1}],
-        [None, None],
-        'ab',
-        None,
-    ],
-)
-def test_tabs_chrome_does_not_describe_cost_the_apply_link_and_not_the_job(
-    monkeypatch: pytest.MonkeyPatch, targets: object
+def test_an_apply_tab_that_never_leaves_about_blank_costs_the_apply_link_and_not_the_job(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    class UndescribedTabBrowser(TwoTabsBrowser):
-        def execute_cdp_cmd(self, command: str, _params: object) -> object:
-            return {'targetInfos': targets} if command == 'Target.getTargets' else {}
+    class BlankTabBrowser(SignedInBrowser):
+        def answer(self, script: str, arg: object) -> object:
+            if 'applyBtn.click()' in script:
+                self.open_tab('about:blank')
+                return True
+            return super().answer(script, arg)
 
-    monkeypatch.setattr(webdriver, 'Chrome', lambda **_k: UndescribedTabBrowser())
+    install_browsers(monkeypatch, BlankTabBrowser, Calls())
     delivered: list[EventData] = []
     errors: list[str] = []
-    scraper = LinkedinScraper(chrome_executable_path='/chromedriver')
+    scraper = LinkedinScraper()
     scraper.on(Events.DATA, delivered.append)
     scraper.on(Events.ERROR, errors.append)
 
@@ -272,36 +222,31 @@ def test_tabs_chrome_does_not_describe_cost_the_apply_link_and_not_the_job(
     assert [data.apply_link for data in delivered] == ['', '']
 
 
-def test_windows_selenium_does_not_list_cost_the_apply_link_and_not_the_job(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    class UnlistedWindowsBrowser(SignedInBrowser):
-        def __getattribute__(self, name: str) -> object:
-            return None if name == 'window_handles' else super().__getattribute__(name)
-
-    monkeypatch.setattr(webdriver, 'Chrome', lambda **_k: UnlistedWindowsBrowser())
-    delivered: list[EventData] = []
-    scraper = LinkedinScraper(chrome_executable_path='/chromedriver')
-    scraper.on(Events.DATA, delivered.append)
-
-    scraper.scrape_job(JOB_ID, apply_link=True)
-
-    assert [data.apply_link for data in delivered] == ['']
-
-
 def test_a_type_error_while_looking_for_the_apply_link_is_an_error_event(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    class BuggyTabsBrowser(ApplyButtonBrowser):
-        def execute_cdp_cmd(self, command: str, params: object) -> object:
-            if command == 'Target.getTargets':
-                raise TypeError('bug in the package')
-            return super().execute_cdp_cmd(command, params)
+    class BuggyTab(SignedInBrowser):
+        @property
+        def url(self) -> str:
+            raise TypeError('bug in the package')
 
-    monkeypatch.setattr(webdriver, 'Chrome', lambda **_k: BuggyTabsBrowser())
+        @url.setter
+        def url(self, _url: str) -> None:
+            pass
+
+    class BuggyTabsBrowser(SignedInBrowser):
+        def answer(self, script: str, arg: object) -> object:
+            if 'applyBtn.click()' in script:
+                tab = BuggyTab(self.calls)
+                tab.context = self.context
+                self.context.tabs.append(tab)
+                return True
+            return super().answer(script, arg)
+
+    install_browsers(monkeypatch, BuggyTabsBrowser, Calls())
     delivered: list[EventData] = []
     errors: list[str] = []
-    scraper = LinkedinScraper(chrome_executable_path='/chromedriver')
+    scraper = LinkedinScraper()
     scraper.on(Events.DATA, delivered.append)
     scraper.on(Events.ERROR, errors.append)
 
@@ -312,30 +257,11 @@ def test_a_type_error_while_looking_for_the_apply_link_is_an_error_event(
     assert 'bug in the package' in errors[0]
 
 
-def test_a_tab_chrome_does_not_describe_is_not_read_past_the_one_looked_for(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    application = {**UNDESCRIBED_TAB, 'url': 'https://example.com/apply'}
-
-    class ApplicationTabBrowser(TwoTabsBrowser):
-        def execute_cdp_cmd(self, command: str, _params: object) -> object:
-            return {'targetInfos': [{'attached': False}, application, {}]}
-
-    monkeypatch.setattr(webdriver, 'Chrome', lambda **_k: ApplicationTabBrowser())
-    delivered: list[EventData] = []
-    scraper = LinkedinScraper(chrome_executable_path='/chromedriver')
-    scraper.on(Events.DATA, delivered.append)
-
-    scraper.scrape_job(JOB_ID, apply_link=True)
-
-    assert [data.apply_link for data in delivered] == ['https://example.com/apply']
-
-
 def test_a_bug_at_any_browser_call_of_a_login_reaches_the_caller(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     def sign_in() -> str:
-        return str(login.sign_in(tmp_path / 'profile', executable_path='/chromedriver'))
+        return str(login.sign_in(tmp_path / 'profile'))
 
     outcomes = _outcomes(monkeypatch, SignInPageBrowser, bug, sign_in)
 
@@ -346,7 +272,7 @@ def test_a_bug_at_any_browser_call_of_the_check_for_credentials_reaches_the_call
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     def has_credentials() -> str:
-        return str(login.has_credentials(tmp_path, executable_path='/chromedriver'))
+        return str(asyncio.run(login.has_credentials(tmp_path)))
 
     outcomes = _outcomes(monkeypatch, SignedInBrowser, bug, has_credentials)
 
@@ -358,27 +284,57 @@ def test_a_failed_browser_probe_of_a_login_is_tolerated(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, failure: Failure
 ) -> None:
     def sign_in() -> str:
-        return str(login.sign_in(tmp_path / 'profile', executable_path='/chromedriver'))
+        return str(login.sign_in(tmp_path / 'profile'))
 
     def has_credentials() -> str:
-        return str(login.has_credentials(tmp_path, executable_path='/chromedriver'))
+        return str(asyncio.run(login.has_credentials(tmp_path)))
 
     login_outcomes = _outcomes(monkeypatch, SignInPageBrowser, failure, sign_in)
     check_outcomes = _outcomes(monkeypatch, SignedInBrowser, failure, has_credentials)
 
-    assert {call for call, outcome in login_outcomes if outcome == 'raised'} == {
-        'set_page_load_timeout',
-        'get',
-    }
-    assert {call for call, outcome in check_outcomes if outcome == 'raised'} == {
-        'set_page_load_timeout'
-    }
+    assert {call for call, outcome in login_outcomes if outcome == 'raised'} == {'goto'}
+    assert {call for call, outcome in check_outcomes if outcome == 'raised'} == set()
 
 
 def test_a_page_state_of_an_unknown_shape_is_described_not_raised() -> None:
-    driver = MagicMock()
-    driver.execute_script.return_value = ['not', 'a', 'page', 'state']
+    class ListAnsweringPage(FakePage):
+        def answer(self, script: str, arg: object) -> object:
+            return ['not', 'a', 'page', 'state']
 
-    description = authenticated_strategy.AuthenticatedStrategy._describe_page(driver)
+    description = asyncio.run(
+        authenticated_strategy.AuthenticatedStrategy._describe_page(ListAnsweringPage())  # type: ignore[arg-type]  # a fake page
+    )
 
     assert description == 'page state unreadable (page state: expected an object, found list)'
+
+
+class FailingNavigationPage:
+    """A page whose every navigation fails with the given message."""
+
+    def __init__(self, message: str, failure: type[Error] = Error) -> None:
+        self.message = message
+        self.failure = failure
+
+    async def goto(self, url: str, wait_until: str | None = None) -> None:
+        raise self.failure(self.message)
+
+
+def test_navigate_tolerates_the_error_page_chrome_shows_for_a_failed_response() -> None:
+    page = FailingNavigationPage(
+        'Page.goto: net::ERR_HTTP_RESPONSE_CODE_FAILURE at https://www.linkedin.com/feed/'
+    )
+
+    asyncio.run(navigate(page, 'https://www.linkedin.com/feed/'))  # type: ignore[arg-type]  # a fake page
+
+
+def test_navigate_leaves_a_response_that_never_starts_to_the_page_checks() -> None:
+    page = FailingNavigationPage('Page.goto: Timeout 20000ms exceeded.', PlaywrightTimeoutError)
+
+    asyncio.run(navigate(page, 'https://www.linkedin.com/feed/'))  # type: ignore[arg-type]  # a fake page
+
+
+def test_navigate_raises_a_browser_that_has_closed() -> None:
+    page = FailingNavigationPage('Target page, context or browser has been closed')
+
+    with pytest.raises(Error, match='has been closed'):
+        asyncio.run(navigate(page, 'https://www.linkedin.com/feed/'))  # type: ignore[arg-type]  # a fake page

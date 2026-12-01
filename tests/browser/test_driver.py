@@ -3,9 +3,9 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from linkedin_jobs_scraper.utils.chrome_driver import build_driver, quit_driver
 
 from linkedin_jobs_scraper import LinkedinScraper
-from linkedin_jobs_scraper.utils.chrome_driver import build_driver, quit_driver
 from linkedin_jobs_scraper.utils.constants import HOME_URL
 from linkedin_jobs_scraper.utils.page_script import run_script
 from linkedin_jobs_scraper.utils.session import wait_for_linkedin

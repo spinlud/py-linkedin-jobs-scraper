@@ -19,8 +19,8 @@
 
 Most of these fail silently or cost the account, and offline tests stay green.
 
-- **Look like a person's browser.** Each Chrome flag, CDP call and request is something LinkedIn can detect. Use the page as a person would, and never call LinkedIn's internal endpoints. Keep the defaults `max_workers=1` and `slow_mo=0.8`.
-- **Absence proves nothing.** The driver does not wait for pages (`page_load_strategy='none'`) and the cookie jar is that of the document on screen, so a missing element or cookie often means "not yet" or "throttled". Wait for a positive sign, and judge a lost session only with `_is_session_lost`.
+- **Look like a person's browser.** Each Chrome flag, CDP call and request is something LinkedIn can detect. Use the page as a person would, and never call LinkedIn's internal endpoints. Keep the default `slow_mo=0.8`, and one query at a time.
+- **Absence proves nothing.** A navigation returns as soon as its response starts (`wait_until='commit'`) and the cookies read are those of the url on screen, so a missing element or cookie often means "not yet" or "throttled". Wait for a positive sign, and judge a lost session only with `_is_session_lost`.
 - **A job is its id, never its position.** The list streams in and re-renders.
 - **Anchor on meaning.** Class names are generated: use `componentkey`, `data-testid`, `aria-label`, `href` paths and text shapes. Page scripts return raw strings; Python parses them, tested with strings captured live.
 - **Capture, don't guess.** Selectors, filter codes and URL parameters come from a real page, and a new filter is proven by comparing live results with and without it.
@@ -34,7 +34,7 @@ Most of these fail silently or cost the account, and offline tests stay green.
 Before opening a PR that changes code, review the diff against `origin/master` in a fresh context (Claude Code: `/code-review`). Findings advise: fix the real ones and say in the PR why the others stay. One round is enough.
 
 1. Does a test fail without this change?
-2. Does it rebuild something this package, the standard library or Selenium already has?
+2. Does it rebuild something this package, the standard library or Patchright already has?
 3. Is each new class, parameter or layer needed by code that exists today?
 4. Can an error be swallowed, or turned into an empty value that looks like an answer?
 5. Do the comments, README and CHANGELOG match the code as it is now?

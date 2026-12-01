@@ -7,9 +7,10 @@ import os
 import sys
 
 from ..config import Config
-from ..exceptions import ChromedriverResolutionException, InvalidCookieException
+from ..exceptions import InvalidCookieException
 from ..linkedin_scraper import LinkedinScraper
 from ..login import LOGIN_TIMEOUT, print_credentials, sign_in
+from ..utils.browser_errors import BROWSER_ERRORS
 from ..utils.session_source import display_path, resolve_login_profile
 from .args import CliConfig, parse_args
 from .color import Colorizer, color_enabled
@@ -76,13 +77,13 @@ def _run_login(config: CliConfig) -> int:
     print(colorizer.dim(f'Waiting up to {LOGIN_TIMEOUT}s for the session to be established...'))
 
     try:
-        credentials = sign_in(
-            profile,
-            config.chrome_executable_path,
-            config.chrome_binary_location,
-        )
-    except ChromedriverResolutionException as error:
-        print(f'error: {error}', file=sys.stderr, flush=True)
+        credentials = sign_in(profile)
+    except BROWSER_ERRORS as error:
+        # Chrome that is not installed, or that could not start. Patchright follows the first
+        # line with a log and a banner; an error with no message is named by its repr
+        message = str(error)
+        reason = message.splitlines()[0] if message else repr(error)
+        print(f'error: {reason}', file=sys.stderr, flush=True)
         return 1
     except KeyboardInterrupt:
         print(file=sys.stderr)

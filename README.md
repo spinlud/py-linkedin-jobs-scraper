@@ -52,21 +52,11 @@
 
 
 ## Requirements
-- [Chrome](https://www.google.com/intl/en_us/chrome/) or [Chromium](https://www.chromium.org/getting-involved/download-chromium)
+- [Google Chrome](https://www.google.com/chrome/), installed where it installs by default
 - Python >= 3.10
 
-A Chromedriver matching your installed Chrome (or the binary passed as `chrome_binary_location`)
-is resolved automatically through Selenium Manager and cached in `~/.cache/selenium`; <u>any
-chromedriver on your `PATH` is ignored</u>. 
-<br>To use a specific chromedriver instead, pass it explicitly
-(`--chrome-executable-path` on the CLI):
-
-```python
-scraper = LinkedinScraper(
-    chrome_executable_path='/path/to/chromedriver',
-    chrome_binary_location='/path/to/chrome',
-)
-```
+The scraper drives your installed Chrome through [Patchright](https://github.com/Kaliiiiiiiiii-Vinyzu/patchright-python),
+which comes with the package: there is no driver or browser to download.
 
 
 ## Installation
@@ -91,7 +81,7 @@ pair, headless machines) and how the scraper chooses between them.
 ### CLI
 
 Installing the package also installs a command line interface. It mirrors the programmatic API but
-scrapes a single query per invocation (there is no `max_workers` or `chrome_options` on the CLI).
+scrapes a single query per invocation.
 
 Two equivalent commands are installed:
 
@@ -156,14 +146,12 @@ Opens a visible browser to sign in once into a reusable Chrome profile, then pri
 ready to export. `--chrome-profile` (alias `--chrome-user-data-dir`) defaults to
 `~/.lijs/chrome-profile`; a missing profile directory is created readable by its owner only, and
 removed again if the sign in fails, times out, the browser is closed or the command is interrupted
-(a directory that already existed is never removed). Also accepts `--chrome-executable-path` and
-`--chrome-binary-location`.
+(a directory that already existed is never removed).
 
 #### Driver flags
 
 Shared by `jobs` and `job`: `--no-headless`, `--slow-mo SECONDS`, `--no-adaptive-slow-mo`,
-`--page-load-timeout SECONDS`, `--chrome-executable-path PATH`, `--chrome-binary-location PATH`,
-`--chrome-profile DIR`, `--interactive-login`. Without `--chrome-profile`, the session comes from the
+`--page-load-timeout SECONDS`, `--chrome-profile DIR`, `--interactive-login`. Without `--chrome-profile`, the session comes from the
 cookie environment variables, or from `~/.lijs/chrome-profile` when none is set (see
 [Authentication](#authentication)).
 
@@ -245,11 +233,7 @@ def on_end():
 
 
 scraper = LinkedinScraper(
-    chrome_executable_path=None,  # Custom chromedriver path (e.g. /foo/bar/bin/chromedriver), used as given; None resolves one matching Chrome
-    chrome_binary_location=None,  # Custom path to Chrome/Chromium binary (e.g. /foo/bar/chrome-mac/Chromium.app/Contents/MacOS/Chromium)
-    chrome_options=None,  # Custom Chrome options here
-    headless=True,  # Overrides headless mode only if chrome_options is None
-    max_workers=1,  # How many threads will be spawned to run queries concurrently (one Chrome driver for each thread)
+    headless=True,  # Run Chrome without a window
     slow_mo=0.8,  # Minimum seconds slept between jobs, to avoid 'Too many requests 429' errors. Minimum 0.2, default 0.8
     adaptive_slow_mo=True,  # Slow down automatically when Linkedin throttles the run, then ease back. See 'Rate limiting'
     page_load_timeout=40,  # Page load timeout (in seconds)
@@ -289,7 +273,26 @@ queries = [
     ),
 ]
 
-scraper.run(queries)
+scraper.run(queries)  # The queries run one after another, each in its own browser
+```
+
+#### Async
+
+`run` and `scrape_job` start an event loop of their own, so they cannot be called where one is
+already running, such as a Jupyter notebook or an async application: they raise `RuntimeError`
+there. Await `run_async` and `scrape_job_async` instead, which take the same arguments.
+Callbacks can be plain functions or coroutine functions; a coroutine is awaited before the run
+goes on. Either kind runs on the scraper's event loop, so a slow callback stalls the run: hand slow
+work to a thread with `await asyncio.to_thread(...)`.
+
+```python
+async def on_data(data: EventData):
+    await save(data)  # your own coroutine
+
+
+scraper.on(Events.DATA, on_data)
+await scraper.run_async(queries)
+await scraper.scrape_job_async('4455383771')
 ```
 
 #### Additional `EventData` fields
@@ -342,7 +345,6 @@ def on_not_found(data: EventNotFound):
 
 scraper = LinkedinScraper(
     headless=True,
-    max_workers=1,
     slow_mo=0.8,
 )
 
@@ -416,12 +418,10 @@ The scraper needs a LinkedIn session. The **recommended and tested** way is a Ch
 | Runs on | A machine with a display | No display needed (may be refused in some environments) |
 | Setup | Sign in once, in a browser window | Two environment variables |
 | Lasts | As long as the profile is kept | About a year |
-| Concurrency | `max_workers` forced to `1` | Unrestricted |
 
 The CLI and the library pick the session source for a run in this order:
 
-1. **An explicit Chrome profile**: `--chrome-profile` / `chrome_user_data_dir=`, or a
-   `--user-data-dir` argument in your own `chrome_options`.
+1. **An explicit Chrome profile**: `--chrome-profile` / `chrome_user_data_dir=`.
 2. **Cookie environment variables**: `LI_RM_COOKIE` with `LI_BCOOKIE`, or `LI_AT_COOKIE`. Each
    browser gets a throwaway profile.
 3. **The default Chrome profile**, `~/.lijs/chrome-profile`. It is created by `lijs login` (or
@@ -470,8 +470,8 @@ scraper = LinkedinScraper(interactive_login=True)
 
 `interactive_login` requires a Chrome profile, explicit or default, and waits up to 10 minutes for a
 human, so leave it off (the default) anywhere nobody is watching, such as CI or a server. Chrome
-locks a profile directory, so `max_workers` is forced to `1` whenever the run uses a Chrome profile,
-explicit or default.
+locks a profile directory, so two runs cannot use the same profile at the same time: a scraper
+runs one search at a time, and two threads running scrapers on one profile fail on that lock.
 
 ### 2. Cookie pair
 
@@ -584,10 +584,8 @@ scraper.on(Events.NOT_FOUND, on_not_found)
 ## Adaptive Rate limiting
 
 Requests failing with the status code 429 mean you are sending too many requests and Linkedin is
-throttling them. Two parameters control this:
-
-- `slow_mo`: seconds slept between jobs. Higher is safer, at least `0.2`, default `0.8`.
-- `max_workers`: how many queries run concurrently. Default and recommended `1`.
+throttling them. `slow_mo` controls this: the seconds slept between jobs. Higher is safer, at
+least `0.2`, default `0.8`.
 
 `slow_mo` sets the fastest the run will ever go, not a fixed delay: with `adaptive_slow_mo` on
 (the default) the run starts at that speed and slows itself down whenever Linkedin pushes back.
@@ -710,10 +708,6 @@ logging.basicConfig(level = logging.DEBUG)
 
 # Change package logger level
 logging.getLogger('li:scraper').setLevel(logging.DEBUG)
-
-# Optional: change level to other loggers
-logging.getLogger('urllib3').setLevel(logging.WARN)
-logging.getLogger('selenium').setLevel(logging.WARN)
 ```
 
 ## License

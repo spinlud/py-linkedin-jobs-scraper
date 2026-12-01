@@ -1,10 +1,10 @@
 from __future__ import annotations
 
+from linkedin_jobs_scraper.utils.chrome_driver import build_driver, quit_driver
 from selenium.common.exceptions import TimeoutException
 from selenium.webdriver.remote.webdriver import WebDriver
 from selenium.webdriver.support.wait import WebDriverWait
 
-from linkedin_jobs_scraper.utils.chrome_driver import build_driver, quit_driver
 from linkedin_jobs_scraper.utils.constants import HOME_URL
 from linkedin_jobs_scraper.utils.page_script import run_script
 

@@ -2,8 +2,7 @@
 
 The precedence is the same for the command line and the library:
 
-1. a Chrome profile the caller names, through chrome_user_data_dir or a --user-data-dir
-   argument in their own chrome_options;
+1. a Chrome profile the caller names, through chrome_user_data_dir;
 2. otherwise the cookies in the environment, when they make a usable credential on their
    own: LI_AT_COOKIE, or LI_RM_COOKIE together with LI_BCOOKIE;
 3. otherwise the default profile, DEFAULT_CHROME_PROFILE, which `lijs login` creates.
@@ -16,8 +15,6 @@ import shutil
 from dataclasses import dataclass
 from pathlib import Path
 
-from selenium.webdriver.chrome.options import Options
-
 from ..config import Config
 
 DEFAULT_CHROME_PROFILE = Path.home() / '.lijs' / 'chrome-profile'
@@ -25,12 +22,9 @@ DEFAULT_CHROME_PROFILE = Path.home() / '.lijs' / 'chrome-profile'
 # Owner only: the profile holds a signed in LinkedIn session
 PROFILE_DIR_MODE = 0o700
 
-USER_DATA_DIR_ARGUMENT = '--user-data-dir='
-
 
 class SessionSourceKind(enum.Enum):
     PROFILE = 'profile'
-    OPTIONS_PROFILE = 'options_profile'
     COOKIES = 'cookies'
     DEFAULT_PROFILE = 'default_profile'
 
@@ -38,11 +32,8 @@ class SessionSourceKind(enum.Enum):
 @dataclass(frozen=True)
 class SessionSource:
     kind: SessionSourceKind
-    # The profile the scraper hands to build_driver, None when the browser gets a throwaway
-    # profile or when the caller's own chrome_options already carry --user-data-dir
+    # The profile the browser is launched on, None when it gets a throwaway one
     chrome_user_data_dir: Path | None = None
-    # The --user-data-dir found in the caller's chrome_options, for reporting only
-    options_user_data_dir: str | None = None
 
     @property
     def is_persistent_profile(self) -> bool:
@@ -57,8 +48,6 @@ class SessionSource:
             return f'Chrome profile {display_path(self.chrome_user_data_dir)} (default)'
         if self.kind is SessionSourceKind.PROFILE:
             return f'Chrome profile {display_path(self.chrome_user_data_dir)}'
-        if self.kind is SessionSourceKind.OPTIONS_PROFILE:
-            return f'Chrome profile {self.options_user_data_dir} (from chrome_options)'
         if has_cookie_pair():
             return 'cookie pair from environment (LI_RM_COOKIE, LI_BCOOKIE)'
         return 'session cookie from environment (LI_AT_COOKIE)'
@@ -96,30 +85,10 @@ def has_cookie_credentials() -> bool:
     return bool(Config.LI_AT_COOKIE) or has_cookie_pair()
 
 
-def find_options_user_data_dir(chrome_options: Options | None) -> str | None:
-    if chrome_options is None:
-        return None
-    argument: object
-    for argument in chrome_options.arguments:
-        if not isinstance(argument, str):
-            raise TypeError(f'A Chrome argument must be a string, found {type(argument).__name__}')
-        if argument.startswith(USER_DATA_DIR_ARGUMENT):
-            return argument[len(USER_DATA_DIR_ARGUMENT) :]
-    return None
-
-
-def resolve_session_source(
-    chrome_user_data_dir: str | Path | None = None, chrome_options: Options | None = None
-) -> SessionSource:
+def resolve_session_source(chrome_user_data_dir: str | Path | None = None) -> SessionSource:
     """Pick the session source by the precedence described in the module docstring."""
     if chrome_user_data_dir:
         return SessionSource(SessionSourceKind.PROFILE, expand_profile_path(chrome_user_data_dir))
-
-    options_user_data_dir = find_options_user_data_dir(chrome_options)
-    if options_user_data_dir:
-        return SessionSource(
-            SessionSourceKind.OPTIONS_PROFILE, options_user_data_dir=options_user_data_dir
-        )
 
     if has_cookie_credentials():
         return SessionSource(SessionSourceKind.COOKIES)

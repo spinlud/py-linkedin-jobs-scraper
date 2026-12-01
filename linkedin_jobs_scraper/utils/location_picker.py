@@ -9,18 +9,13 @@ clicked, so the resolution itself does not search anything.
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Iterable, Mapping
-from threading import Lock
-from time import monotonic, sleep
 from typing import NamedTuple
 
-from selenium.common.exceptions import WebDriverException
-from selenium.webdriver import ActionChains
-from selenium.webdriver.common.by import By
-from selenium.webdriver.common.keys import Keys
-from selenium.webdriver.remote.webdriver import WebDriver
-
-from .page_script import as_str, read_suggestions, run_script
+from .browser import Page
+from .browser_errors import BROWSER_ERRORS
+from .page_script import Deadline, as_str, read_suggestions, run_script
 from .url import get_query_params
 
 
@@ -43,19 +38,19 @@ CONTROL_TIMEOUT = 15
 SUGGESTIONS_TIMEOUT = 6
 POLL_INTERVAL = 0.2
 
-READ_SUGGESTIONS_SCRIPT = r"""
-    const list = document.querySelector(arguments[0]);
+READ_SUGGESTIONS_SCRIPT = r"""(selector) => {
+    const list = document.querySelector(selector);
     if (!list) {
         return null;
     }
     return Array.from(list.querySelectorAll('a[href]'))
         .map(a => ({ href: a.getAttribute('href'), text: (a.innerText || '').trim() }));
-"""
+}"""
 
 # Selects the whole content of the contenteditable textbox, so the next keystroke replaces it
 # whatever platform modifier "select all" would need
-SELECT_EDITOR_CONTENT_SCRIPT = r"""
-    const editor = document.querySelector(arguments[0]);
+SELECT_EDITOR_CONTENT_SCRIPT = r"""(selector) => {
+    const editor = document.querySelector(selector);
     if (!editor) {
         return false;
     }
@@ -66,7 +61,7 @@ SELECT_EDITOR_CONTENT_SCRIPT = r"""
     selection.removeAllRanges();
     selection.addRange(range);
     return true;
-"""
+}"""
 
 
 class PickedLocation(NamedTuple):
@@ -80,10 +75,10 @@ CONTROL_LABEL_PREFIX = 'Location '
 # the account's remembered location applied, and the picker suggests nothing for the name.
 WORLDWIDE = 'Worldwide'
 
-READ_CONTROL_LABEL_SCRIPT = r"""
-    const control = document.querySelector(arguments[0]);
+READ_CONTROL_LABEL_SCRIPT = r"""(selector) => {
+    const control = document.querySelector(selector);
     return control ? control.getAttribute('aria-label') : null;
-"""
+}"""
 
 
 def is_worldwide(name: str) -> bool:
@@ -117,17 +112,17 @@ def location_matches(expected: str, applied: str) -> bool:
     return _first_segment(expected) != '' and _first_segment(expected) == _first_segment(applied)
 
 
-def read_applied_location(driver: WebDriver) -> str:
+async def read_applied_location(page: Page) -> str:
     """
     The location the search page on screen applied, read from the location control
-    :param driver: WebDriver
+    :param page: Page
     :return: str, '' when the control is absent or unreadable
     """
     try:
-        label = run_script(driver, READ_CONTROL_LABEL_SCRIPT, LocationSelectors.control)
-        return applied_location_name(as_str(label or '', 'aria-label'))
-    except WebDriverException:
+        label = await run_script(page, READ_CONTROL_LABEL_SCRIPT, LocationSelectors.control)
+    except BROWSER_ERRORS:
         return ''
+    return applied_location_name(as_str(label or '', 'aria-label'))
 
 
 class LocationPickerError(Exception):
@@ -148,56 +143,65 @@ def first_suggestion(suggestions: Iterable[Mapping[str, str | None]]) -> PickedL
     return None
 
 
-def _wait_for(driver: WebDriver, css: str, timeout: float) -> bool:
-    deadline = monotonic() + timeout
-    while monotonic() < deadline:
+async def _wait_for(page: Page, css: str, timeout: float) -> bool:
+    deadline = Deadline(timeout)
+    while not deadline.is_past():
         try:
-            if run_script(driver, 'return !!document.querySelector(arguments[0]);', css):
+            if await run_script(
+                page,
+                '(selector) => !!document.querySelector(selector)',
+                css,
+                deadline.script_timeout(),
+            ):
                 return True
-        except WebDriverException:
+        except BROWSER_ERRORS:
             # The document is being replaced
             pass
-        sleep(POLL_INTERVAL)
+        await asyncio.sleep(POLL_INTERVAL)
     return False
 
 
-def pick_location(driver: WebDriver, name: str) -> PickedLocation | None:
+async def pick_location(page: Page, name: str) -> PickedLocation | None:
     """
     Type a name into the location picker of the search page on screen and read its first match
 
     The browser must be on a jobs search-results page. The picker is left open with the name
     typed into it; nothing is submitted.
 
-    :param driver: WebDriver
+    :param page: Page
     :param name: str
     :return: PickedLocation, or None when LinkedIn suggests nothing for the name
     :raises LocationPickerError: when the picker could not be opened or typed into
     """
 
-    if not _wait_for(driver, LocationSelectors.control, CONTROL_TIMEOUT):
+    if not await _wait_for(page, LocationSelectors.control, CONTROL_TIMEOUT):
         raise LocationPickerError('The location control never appeared')
 
     # A scripted click does not open the picker; a pointer click does
-    control = driver.find_element(By.CSS_SELECTOR, LocationSelectors.control)
-    ActionChains(driver).move_to_element(control).click().perform()
+    await page.locator(LocationSelectors.control).first.click(timeout=CONTROL_TIMEOUT * 1000)
 
-    if not _wait_for(driver, LocationSelectors.text_editor, CONTROL_TIMEOUT):
+    if not await _wait_for(page, LocationSelectors.text_editor, CONTROL_TIMEOUT):
         raise LocationPickerError('The location textbox never appeared')
 
-    editor = driver.find_element(By.CSS_SELECTOR, LocationSelectors.text_editor)
-    ActionChains(driver).click(editor).perform()
+    await page.locator(LocationSelectors.text_editor).first.click(timeout=CONTROL_TIMEOUT * 1000)
 
-    if not run_script(driver, SELECT_EDITOR_CONTENT_SCRIPT, LocationSelectors.text_editor):
+    if not await run_script(page, SELECT_EDITOR_CONTENT_SCRIPT, LocationSelectors.text_editor):
         raise LocationPickerError('The location textbox could not be selected')
 
-    ActionChains(driver).send_keys(Keys.BACKSPACE).send_keys(name).perform()
+    await page.keyboard.press('Backspace')
+    await page.keyboard.type(name)
 
-    deadline = monotonic() + SUGGESTIONS_TIMEOUT
-    while monotonic() < deadline:
-        sleep(POLL_INTERVAL)
+    deadline = Deadline(SUGGESTIONS_TIMEOUT)
+    while not deadline.is_past():
+        await asyncio.sleep(POLL_INTERVAL)
         try:
-            suggestions = run_script(driver, READ_SUGGESTIONS_SCRIPT, LocationSelectors.suggestions)
-        except WebDriverException:
+            suggestions = await run_script(
+                page,
+                READ_SUGGESTIONS_SCRIPT,
+                LocationSelectors.suggestions,
+                deadline.script_timeout(),
+            )
+        except BROWSER_ERRORS:
             continue
         picked = first_suggestion(read_suggestions(suggestions))
         if picked is not None:
@@ -214,7 +218,6 @@ class LocationCache:
     """
 
     def __init__(self) -> None:
-        self._lock = Lock()
         self._entries: dict[str, PickedLocation | None] = {}
 
     @staticmethod
@@ -222,13 +225,11 @@ class LocationCache:
         return ' '.join(name.split()).lower()
 
     def get(self, name: str) -> tuple[bool, PickedLocation | None]:
-        with self._lock:
-            key = self._key(name)
-            return key in self._entries, self._entries.get(key)
+        key = self._key(name)
+        return key in self._entries, self._entries.get(key)
 
     def put(self, name: str, picked: PickedLocation | None) -> None:
-        with self._lock:
-            self._entries[self._key(name)] = picked
+        self._entries[self._key(name)] = picked
 
 
 LOCATION_CACHE = LocationCache()

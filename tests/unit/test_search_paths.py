@@ -4,29 +4,29 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Sequence
-from typing import ClassVar, TypeAlias
+from typing import TypeAlias
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
-from selenium.common.exceptions import WebDriverException
 
 from linkedin_jobs_scraper.config import Config
 from linkedin_jobs_scraper.events import EventBegin, EventMetrics, Events
 from linkedin_jobs_scraper.linkedin_scraper import LinkedinScraper
 from linkedin_jobs_scraper.query import Query, QueryOptions
 from linkedin_jobs_scraper.strategies import authenticated_strategy
+from linkedin_jobs_scraper.utils.browser import Error
 from linkedin_jobs_scraper.utils.location_picker import (
     READ_CONTROL_LABEL_SCRIPT,
     LocationCache,
     PickedLocation,
 )
 
-from .test_job_events import FakeDriver, scraper_module
+from .test_job_events import FakePage, fake_browser, install_fake_clock, scraper_module
 
 Event: TypeAlias = tuple[str, object]
 
 
-class ResultsBrowser(FakeDriver):
+class ResultsBrowser(FakePage):
     """A signed in browser, and the pages of results LinkedIn has for it, the last one of which is
     served past the end too."""
 
@@ -41,20 +41,11 @@ class ResultsBrowser(FakeDriver):
         self.cards_gone: set[str] = set()
         self.without_details: set[str] = set()
         self.guest_openings: set[int] = set()
-        self.jar = {'li_at': 'session-value'}
 
-    def get(self, url: str) -> None:
+    def navigate(self, url: str) -> None:
+        super().navigate(url)
         if '/jobs/search' in url:
             self.opened.append(int(parse_qs(urlsplit(url).query)['start'][0]))
-
-    def add_cookie(self, cookie: dict[str, str]) -> None:
-        self.jar[cookie['name']] = cookie['value']
-
-    def delete_cookie(self, name: str) -> None:
-        self.jar.pop(name, None)
-
-    def get_cookie(self, name: str) -> dict[str, str | int] | None:
-        return {'name': name, 'value': self.jar[name]} if name in self.jar else None
 
     @property
     def _job_ids(self) -> Sequence[str]:
@@ -63,29 +54,29 @@ class ResultsBrowser(FakeDriver):
             return []
         return self.pages[min(self.opened[-1] // 25, len(self.pages) - 1)]
 
-    def execute_script(self, script: str, *args: str) -> object:
+    def answer(self, script: str, arg: object) -> object:
         if script == authenticated_strategy.GET_JOB_IDS_SCRIPT:
             return list(self._job_ids)
         if script == authenticated_strategy.RESULTS_TOTAL_TEXT_SCRIPT:
             return '0 results' if self.pages == ([],) else ''
         if script == READ_CONTROL_LABEL_SCRIPT:
             return f'Location {next(self.labels, "Italy")}'
-        if script == authenticated_strategy.READ_JOB_CARD_SCRIPT and args[1] in self.cards_gone:
+        if script == authenticated_strategy.READ_JOB_CARD_SCRIPT:
+            assert isinstance(arg, list)
+            if arg[1] in self.cards_gone:
+                return None
+        if script == authenticated_strategy.READ_JOB_DETAILS_SCRIPT and arg in self.without_details:
             return None
-        if (
-            script == authenticated_strategy.READ_JOB_DETAILS_SCRIPT
-            and args[0] in self.without_details
-        ):
-            return None
-        if '!document.querySelector(arguments[0]) &&' in script:
+        if '!document.querySelector(appShell) &&' in script:
             return len(self.opened) in self.guest_openings
         if '!!document.querySelector' in script:
             return bool(self._job_ids)
-        if 'querySelectorAll(arguments[0]).length' in script:
+        if 'querySelectorAll(selector).length' in script:
             return len(self._job_ids)
         if "'rendered'" in script:
-            return self.card_states.get(args[0].split('-ref-')[1].rstrip('"]'), 'rendered')
-        return super().execute_script(script, *args)
+            assert isinstance(arg, str)
+            return self.card_states.get(arg.split('-ref-')[1].rstrip('"]'), 'rendered')
+        return super().answer(script, arg)
 
 
 def _search(
@@ -94,8 +85,8 @@ def _search(
     """The events of a search, in order: the id of each job, and the counts of the metrics as
     (processed, failed, missed)."""
     monkeypatch.setattr(Config, 'LI_AT_COOKIE', 'session-value')
-    monkeypatch.setattr(scraper_module, 'build_driver', lambda *_a, **_k: browser)
-    monkeypatch.setattr(authenticated_strategy, 'sleep', lambda _seconds: None)
+    monkeypatch.setattr(scraper_module, 'open_browser', fake_browser(browser))
+    install_fake_clock(monkeypatch)
     events: list[Event] = []
 
     def on_begin(begin: EventBegin) -> None:
@@ -288,68 +279,44 @@ def test_a_search_under_another_location_twice_is_skipped(monkeypatch: pytest.Mo
     assert browser.opened == [0, 0]
 
 
-class StrayTabsBrowser(ResultsBrowser):
-    """A results page with a second tab still open, such as one an apply link left behind."""
+class Tab(FakePage):
+    """A tab beside the results, such as one an apply link left behind."""
 
-    window_handles: ClassVar[list[str]] = ['main', 'stray']
+    def __init__(self, results: FakePage, url: str, closing_error: Error | None = None) -> None:
+        super().__init__()
+        self.url = url
+        self.context = results.context
+        self.context.tabs.append(self)
+        self.closing_error = closing_error
 
-    def __init__(self, targets: object) -> None:
-        super().__init__(['1'])
-        self.targets = targets
-        self.closed: list[object] = []
-        self.switched: list[str] = []
-
-    def execute_cdp_cmd(self, command: str, params: dict[str, object]) -> object:
-        if command == 'Target.getTargets':
-            if isinstance(self.targets, Exception):
-                raise self.targets
-            return {'targetInfos': self.targets}
-        if command == 'Target.closeTarget':
-            self.closed.append(params['targetId'])
-        return {}
-
-    @property
-    def switch_to(self) -> StrayTabsBrowser:
-        return self
-
-    def window(self, handle: str) -> None:
-        self.switched.append(handle)
+    async def close(self) -> None:
+        if self.closing_error is not None:
+            raise self.closing_error
+        self.closed = True
+        self.context.tabs.remove(self)
 
 
 def test_tabs_left_open_beside_the_results_are_closed(monkeypatch: pytest.MonkeyPatch) -> None:
-    browser = StrayTabsBrowser(
-        [
-            {'targetId': 'results', 'type': 'page', 'url': 'https://www.linkedin.com/jobs/search'},
-            {'targetId': 'apply', 'type': 'page', 'url': 'https://example.com/apply'},
-            {'targetId': 'worker', 'type': 'service_worker', 'url': 'https://example.com/sw.js'},
-            {'type': 'page', 'url': 'https://example.com/unnamed'},
-        ]
-    )
+    browser = ResultsBrowser(['1'])
+    apply = Tab(browser, 'https://example.com/apply')
+    other = Tab(browser, 'about:blank')
 
     assert _data(_search(monkeypatch, browser, limit=1)) == ['1']
-    assert browser.closed == ['apply']
-    assert browser.switched == ['main']
+    assert browser.context.pages == [browser]
+    assert apply.closed
+    assert other.closed
+    assert not browser.closed
 
 
-@pytest.mark.parametrize(
-    'targets',
-    [
-        WebDriverException('target window already closed'),
-        [
-            {'targetId': 'results', 'type': 'page', 'url': 'https://www.linkedin.com/jobs/search'},
-            {'targetId': 'apply', 'type': 'page', 'url': 1},
-        ],
-        'ab',
-    ],
-)
-def test_tabs_that_cannot_be_closed_cost_nothing(
-    monkeypatch: pytest.MonkeyPatch, targets: object
-) -> None:
-    browser = StrayTabsBrowser(targets)
+def test_tabs_that_cannot_be_closed_cost_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    browser = ResultsBrowser(['1'])
+    stuck = Tab(browser, 'https://example.com/apply', Error('Target page has been closed'))
+    apply = Tab(browser, 'https://example.com/apply')
 
     events = _search(monkeypatch, browser, limit=1)
 
     assert _data(events) == ['1']
     assert [name for name, _value in events if name == 'error'] == []
-    assert browser.closed == []
-    assert browser.switched == ['main']
+    assert browser.context.pages == [browser, stuck]
+    assert apply.closed
+    assert not browser.closed

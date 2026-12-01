@@ -15,18 +15,19 @@ accounts with two factor authentication enabled.
 
 from __future__ import annotations
 
+import asyncio
 import shlex
 from collections.abc import Mapping
 from pathlib import Path
-from time import sleep
 from typing import TYPE_CHECKING
 
 from .strategies.authenticated_strategy import Selectors
+from .utils.browser import Page, navigate, open_browser
 from .utils.browser_errors import BROWSER_ERRORS
-from .utils.chrome_driver import build_driver, quit_driver
 from .utils.constants import HOME_URL
+from .utils.event_loop import require_no_running_loop
 from .utils.logger import info, warn
-from .utils.page_script import PageAnswerError, run_script
+from .utils.page_script import Deadline, PageAnswerError, run_script
 from .utils.session import (
     BROWSER_ID_COOKIE_NAME,
     REMEMBER_COOKIE_NAME,
@@ -42,8 +43,6 @@ from .utils.session_source import (
 )
 
 if TYPE_CHECKING:
-    from selenium.webdriver.remote.webdriver import WebDriver
-
     from .cli.color import Colorizer
 
 LOGIN_URL = 'https://www.linkedin.com/login'
@@ -54,8 +53,14 @@ LOGIN_TIMEOUT = 600
 
 POLL_INTERVAL = 1
 
+# How long LinkedIn gets to set the cookies of a profile that is already signed in
+SETTLE_DELAY = 3
 
-def wait_for_session(driver: WebDriver, timeout: int = LOGIN_TIMEOUT) -> str | None:
+# Seconds a navigation may take to get a response
+NAVIGATION_TIMEOUT = 60
+
+
+async def wait_for_session(page: Page, timeout: int = LOGIN_TIMEOUT) -> str | None:
     """
     Poll until the browser holds a session past the sign in pages
 
@@ -63,85 +68,65 @@ def wait_for_session(driver: WebDriver, timeout: int = LOGIN_TIMEOUT) -> str | N
     interstitials after a fresh sign in, and those pages carry an established session while
     rendering none of the shell. Leaving the sign in flow behind is what marks success.
 
-    :param driver: WebDriver
+    :param page: Page
     :param timeout: int
-    :return: str the session cookie, or None on timeout or once the browser is closed
+    :return: str the session cookie, or None on timeout or once the window is closed
     """
 
-    elapsed = 0
+    deadline = Deadline(timeout)
 
-    while elapsed < timeout:
-        if not _is_browser_open(driver):
+    while not deadline.is_past():
+        # The person closing the window, or the browser exiting
+        if page.is_closed():
             return None
 
-        li_at = get_session_cookie(driver)
+        li_at = await get_session_cookie(page)
 
-        if li_at and not _is_sign_in_page(driver):
+        if li_at and not await _is_sign_in_page(page):
             return li_at
 
-        sleep(POLL_INTERVAL)
-        elapsed += POLL_INTERVAL
+        await asyncio.sleep(POLL_INTERVAL)
 
     return None
 
 
-def _is_browser_open(driver: WebDriver) -> bool:
-    """
-    Return False once the person has closed the browser window, or the browser has exited
-    :param driver: WebDriver
-    :return: bool
-    """
-
-    try:
-        return bool(driver.window_handles)
-    except BROWSER_ERRORS:
-        return False
-
-
-def _is_sign_in_page(driver: WebDriver) -> bool:
+async def _is_sign_in_page(page: Page) -> bool:
     """
     Return True while the browser is still on a page that asks who you are
-    :param driver: WebDriver
+    :param page: Page
     :return: bool
     """
 
-    try:
-        url = driver.current_url or ''
-    except BROWSER_ERRORS:
-        return True
-
-    if any(path in url for path in SIGN_IN_PATHS):
+    if any(path in page.url for path in SIGN_IN_PATHS):
         return True
 
     try:
         return bool(
-            run_script(
-                driver, 'return !!document.querySelector(arguments[0]);', Selectors.signInForm
+            await run_script(
+                page, '(selector) => !!document.querySelector(selector)', Selectors.signInForm
             )
         )
     except BROWSER_ERRORS:
         return True
 
 
-def _read_optional_cookie(driver: WebDriver, name: str) -> str | None:
+async def _read_optional_cookie(page: Page, name: str) -> str | None:
     """
     A cookie the session can do without, so an unreadable answer does not cost the session
-    :param driver: WebDriver
+    :param page: Page
     :param name: str
     :return: str | None
     """
 
     try:
-        return get_cookie(driver, name)
+        return await get_cookie(page, name)
     except PageAnswerError as e:
         warn(f'Failed to read the {name} cookie', e)
         return None
 
 
-def sign_in(
+async def sign_in_async(
     chrome_user_data_dir: str | Path | None = None,
-    executable_path: str | None = None,
-    binary_location: str | None = None,
 ) -> dict[str, str | None] | None:
     """
     Open a visible browser and wait for a human to sign in
@@ -153,59 +138,58 @@ def sign_in(
     behind. A directory that existed before the call is never removed.
 
     :param chrome_user_data_dir: str | Path | None the profile, the default one when None
-    :param executable_path: str | None
-    :param binary_location: str | None
     :return: dict the credentials the profile ends up holding, or None on timeout or a closed
         browser
     """
 
     profile = resolve_login_profile(chrome_user_data_dir)
     created_dirs = create_profile_dir(profile)
-    driver = None
     credentials: dict[str, str | None] | None = None
 
     try:
-        driver = build_driver(
-            executable_path=executable_path,
-            binary_location=binary_location,
-            headless=False,
-            chrome_user_data_dir=str(profile),
-            timeout=60,
-        )
+        # Chrome writes into the profile until it exits, so the block closes it before any
+        # removal below
+        async with open_browser(
+            headless=False, chrome_user_data_dir=str(profile), timeout=NAVIGATION_TIMEOUT
+        ) as page:
+            # An existing profile may still be signed in, in which case the home page is
+            # enough and the sign in page would only redirect back to it
+            await navigate(page, HOME_URL)
+            await asyncio.sleep(SETTLE_DELAY)
 
-        # An existing profile may still be signed in, in which case the home page is
-        # enough and the sign in page would only redirect back to it
-        driver.get(HOME_URL)
-        sleep(3)
+            if not await get_session_cookie(page):
+                await navigate(page, LOGIN_URL)
 
-        if not get_session_cookie(driver):
-            driver.get(LOGIN_URL)
+            li_at = await wait_for_session(page)
 
-        li_at = wait_for_session(driver)
-
-        if li_at:
-            credentials = {
-                'li_at': li_at,
-                'li_rm': _read_optional_cookie(driver, REMEMBER_COOKIE_NAME),
-                'bcookie': _read_optional_cookie(driver, BROWSER_ID_COOKIE_NAME),
-            }
+            if li_at:
+                credentials = {
+                    'li_at': li_at,
+                    'li_rm': await _read_optional_cookie(page, REMEMBER_COOKIE_NAME),
+                    'bcookie': await _read_optional_cookie(page, BROWSER_ID_COOKIE_NAME),
+                }
 
         return credentials
     finally:
-        # Chrome writes into the profile until it exits, so it is quit before any removal
-        try:
-            if driver is not None:
-                quit_driver(driver)
-        finally:
-            if credentials is None:
-                remove_created_profile_dirs(created_dirs)
+        if credentials is None:
+            remove_created_profile_dirs(created_dirs)
 
 
-def has_credentials(
-    chrome_user_data_dir: str | Path | None = None,
-    executable_path: str | None = None,
-    binary_location: str | None = None,
-) -> bool:
+def sign_in(chrome_user_data_dir: str | Path | None = None) -> dict[str, str | None] | None:
+    """
+    Open a visible browser and wait for a human to sign in, blocking until it is over; see
+    sign_in_async
+    :param chrome_user_data_dir: str | Path | None the profile, the default one when None
+    :return: dict the credentials the profile ends up holding, or None on timeout or a closed
+        browser
+    :raises RuntimeError: when called inside a running event loop
+    """
+
+    require_no_running_loop('sign_in', 'sign_in_async')
+    return asyncio.run(sign_in_async(chrome_user_data_dir))
+
+
+async def has_credentials(chrome_user_data_dir: str | Path | None = None) -> bool:
     """
     Return True if the profile can authenticate without a human
 
@@ -215,8 +199,6 @@ def has_credentials(
     holds nothing, and is answered without a browser, which would create it.
 
     :param chrome_user_data_dir: str | Path | None the profile, the default one when None
-    :param executable_path: str | None
-    :param binary_location: str | None
     :return: bool
     """
 
@@ -225,41 +207,30 @@ def has_credentials(
     if not profile.is_dir():
         return False
 
-    driver = build_driver(
-        executable_path=executable_path,
-        binary_location=binary_location,
-        headless=True,
-        chrome_user_data_dir=str(profile),
-        timeout=60,
-    )
-
-    try:
-        driver.get(HOME_URL)
-        sleep(3)
-        return bool(get_session_cookie(driver) or get_cookie(driver, REMEMBER_COOKIE_NAME))
-    except BROWSER_ERRORS:
-        return False
-    finally:
-        quit_driver(driver)
+    async with open_browser(
+        headless=True, chrome_user_data_dir=str(profile), timeout=NAVIGATION_TIMEOUT
+    ) as page:
+        try:
+            await navigate(page, HOME_URL)
+            await asyncio.sleep(SETTLE_DELAY)
+            return bool(
+                await get_session_cookie(page) or await get_cookie(page, REMEMBER_COOKIE_NAME)
+            )
+        except BROWSER_ERRORS:
+            return False
 
 
-def ensure_session(
-    chrome_user_data_dir: str | Path | None = None,
-    executable_path: str | None = None,
-    binary_location: str | None = None,
-) -> bool:
+async def ensure_session(chrome_user_data_dir: str | Path | None = None) -> bool:
     """
     Sign in interactively, unless the profile can already authenticate on its own
 
     :param chrome_user_data_dir: str | Path | None the profile, the default one when None
-    :param executable_path: str | None
-    :param binary_location: str | None
     :return: bool
     """
 
     profile = resolve_login_profile(chrome_user_data_dir)
 
-    if has_credentials(profile, executable_path, binary_location):
+    if await has_credentials(profile):
         info('The browser profile already carries a session')
         return True
 
@@ -268,7 +239,7 @@ def ensure_session(
         f'Tick "Keep me logged in" so the profile stays usable.'
     )
 
-    if not sign_in(profile, executable_path, binary_location):
+    if not await sign_in_async(profile):
         return False
 
     info('Signed in, the profile now carries a session')

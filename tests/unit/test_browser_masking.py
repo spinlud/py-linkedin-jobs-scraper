@@ -1,19 +1,17 @@
-"""The launch options and the CDP call that keep the browser from looking automated."""
+"""The User-Agent a headless browser is launched with, and the flags it is launched with."""
 
 from __future__ import annotations
 
-from pathlib import Path
-from unittest.mock import MagicMock
+import asyncio
 
 import pytest
-from selenium import webdriver
-from selenium.webdriver.chrome.options import Options
 
-from linkedin_jobs_scraper.utils import chrome_driver
-from linkedin_jobs_scraper.utils.chrome_driver import (
-    ChromedriverPaths,
-    build_driver,
-    mask_headless_user_agent,
+from linkedin_jobs_scraper.utils import browser
+from linkedin_jobs_scraper.utils.browser import (
+    Error,
+    launch_args,
+    resolve_masked_user_agent,
+    without_headless_token,
 )
 
 HEADLESS_USER_AGENT = (
@@ -26,120 +24,101 @@ MASKED_USER_AGENT = (
 )
 
 
-@pytest.fixture
-def launches(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[Options]:
-    """The options of each browser launched. Each browser answers a headless User-Agent."""
-    launched: list[Options] = []
+class FakeProbePage:
+    def __init__(self, user_agent: str) -> None:
+        self.user_agent = user_agent
 
-    def launch(options: Options, service: object) -> MagicMock:
-        launched.append(options)
-        driver = MagicMock()
-        driver.execute_script.return_value = HEADLESS_USER_AGENT
-        return driver
-
-    paths = ChromedriverPaths(str(tmp_path / 'chromedriver'), str(tmp_path / 'chrome'))
-    monkeypatch.setattr(chrome_driver, 'resolve_chromedriver_paths', lambda _binary: paths)
-    monkeypatch.setattr(chrome_driver, 'ChromeService', MagicMock())
-    monkeypatch.setattr(webdriver, 'Chrome', launch)
-    monkeypatch.setattr(chrome_driver, '_masked_user_agent', None)
-    monkeypatch.setattr(chrome_driver, '_is_user_agent_resolved', False)
-    return launched
+    async def evaluate(self, script: str, arg: object = None) -> object:
+        assert 'navigator.userAgent' in script
+        return self.user_agent
 
 
-@pytest.mark.parametrize('headless', [True, False])
-def test_the_browser_does_not_announce_automation(launches: list[Options], headless: bool) -> None:
-    build_driver(headless=headless)
-    options = launches[-1]
+class FakeProbeBrowser:
+    def __init__(self, user_agent: str) -> None:
+        self.user_agent = user_agent
+        self.closed = False
 
-    assert '--disable-blink-features=AutomationControlled' in options.arguments
-    assert options.experimental_options['excludeSwitches'] == ['enable-automation']
-    assert options.experimental_options['useAutomationExtension'] is False
-    assert '--enable-automation' not in options.arguments
+    async def new_page(self) -> FakeProbePage:
+        return FakeProbePage(self.user_agent)
 
-
-def test_web_security_stays_on(launches: list[Options], tmp_path: Path) -> None:
-    build_driver(chrome_user_data_dir=str(tmp_path))
-
-    assert not any('disable-web-security' in argument for argument in launches[-1].arguments)
+    async def close(self) -> None:
+        self.closed = True
 
 
-def test_pages_are_asked_for_in_english(launches: list[Options]) -> None:
-    build_driver()
+class FakeChromium:
+    """Launches browsers answering a headless User-Agent, after failing the first `failures`."""
 
-    assert '--lang=en-GB' in launches[-1].arguments
+    def __init__(self, failures: int = 0) -> None:
+        self.failures = failures
+        self.launches: list[dict[str, object]] = []
+        self.browsers: list[FakeProbeBrowser] = []
 
-
-def test_a_navigation_is_not_waited_for(launches: list[Options]) -> None:
-    build_driver()
-
-    assert launches[-1].page_load_strategy == 'none'
-
-
-def test_a_headless_browser_is_launched_with_its_own_user_agent_unmarked(
-    launches: list[Options],
-) -> None:
-    build_driver(headless=True)
-    probe, browser = launches
-
-    assert '--headless=new' in browser.arguments
-    assert f'--user-agent={MASKED_USER_AGENT}' in browser.arguments
-    assert probe.experimental_options['excludeSwitches'] == ['enable-automation']
+    async def launch(self, **kwargs: object) -> FakeProbeBrowser:
+        self.launches.append(kwargs)
+        if len(self.launches) <= self.failures:
+            raise Error('Chrome failed to start')
+        launched = FakeProbeBrowser(HEADLESS_USER_AGENT)
+        self.browsers.append(launched)
+        return launched
 
 
-def test_a_visible_browser_keeps_its_own_user_agent(launches: list[Options]) -> None:
-    build_driver(headless=False)
-    (browser,) = launches
+class FakePlaywright:
+    def __init__(self, failures: int = 0) -> None:
+        self.chromium = FakeChromium(failures)
 
+
+@pytest.fixture(autouse=True)
+def _unresolved(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(browser, '_masked_user_agent', None)
+    monkeypatch.setattr(browser, '_is_user_agent_resolved', False)
+
+
+def _resolve(playwright: FakePlaywright) -> str | None:
+    return asyncio.run(resolve_masked_user_agent(playwright))  # type: ignore[arg-type]  # a fake playwright
+
+
+def test_the_headless_token_is_replaced_with_the_browser_one() -> None:
+    assert without_headless_token(HEADLESS_USER_AGENT) == MASKED_USER_AGENT
+
+
+@pytest.mark.parametrize('answer', [MASKED_USER_AGENT, '', None])
+def test_a_user_agent_without_the_headless_token_is_left_alone(answer: object) -> None:
+    assert without_headless_token(answer) is None
+
+
+def test_the_user_agent_is_probed_once_per_process() -> None:
+    playwright = FakePlaywright()
+
+    assert _resolve(playwright) == MASKED_USER_AGENT
+    assert _resolve(playwright) == MASKED_USER_AGENT
+
+    assert playwright.chromium.launches == [{'channel': 'chrome', 'headless': True}]
+    assert [probe.closed for probe in playwright.chromium.browsers] == [True]
+
+
+def test_a_probe_that_fails_is_tried_again() -> None:
+    playwright = FakePlaywright(failures=1)
+
+    assert _resolve(playwright) is None
+    assert _resolve(playwright) == MASKED_USER_AGENT
+
+    assert len(playwright.chromium.launches) == 2
+
+
+def test_the_user_agent_flag_is_passed_only_with_a_user_agent() -> None:
+    assert f'--user-agent={MASKED_USER_AGENT}' in launch_args(MASKED_USER_AGENT)
+    for user_agent in (None, ''):
+        assert not any(arg.startswith('--user-agent') for arg in launch_args(user_agent))
+
+
+@pytest.mark.parametrize('user_agent', [None, MASKED_USER_AGENT])
+def test_pages_are_asked_for_in_english(user_agent: str | None) -> None:
+    assert '--lang=en-GB' in launch_args(user_agent)
+
+
+@pytest.mark.parametrize('user_agent', [None, MASKED_USER_AGENT])
+def test_web_security_and_automation_flags_are_left_to_patchright(user_agent: str | None) -> None:
     assert not any(
-        argument.startswith(('--headless', '--user-agent')) for argument in browser.arguments
+        'disable-web-security' in arg or 'automation' in arg.lower()
+        for arg in launch_args(user_agent)
     )
-
-
-def _driver(user_agent: str) -> MagicMock:
-    driver = MagicMock()
-    driver.execute_script.side_effect = lambda script: (
-        [{'brand': 'Chromium', 'version': '154'}] if 'userAgentData' in script else user_agent
-    )
-    driver.execute_async_script.return_value = {
-        'architecture': 'arm',
-        'bitness': '64',
-        'model': 'a-model',
-        'platform': 'macOS',
-        'platformVersion': '15.6.0',
-        'fullVersionList': [{'brand': 'Chromium', 'version': '154.0.7000.1'}],
-        'mobile': True,
-        'wow64': True,
-    }
-    return driver
-
-
-def test_the_override_unmarks_the_user_agent_and_keeps_the_client_hints() -> None:
-    driver = _driver(HEADLESS_USER_AGENT)
-
-    assert mask_headless_user_agent(driver) == MASKED_USER_AGENT
-
-    # Nothing else: with acceptLanguage, Chrome would send a malformed Accept-Language header
-    driver.execute_cdp_cmd.assert_called_once_with(
-        'Network.setUserAgentOverride',
-        {
-            'userAgent': MASKED_USER_AGENT,
-            'userAgentMetadata': {
-                'brands': [{'brand': 'Chromium', 'version': '154'}],
-                'fullVersionList': [{'brand': 'Chromium', 'version': '154.0.7000.1'}],
-                'platform': 'macOS',
-                'platformVersion': '15.6.0',
-                'architecture': 'arm',
-                'model': 'a-model',
-                'bitness': '64',
-                'mobile': True,
-                'wow64': True,
-            },
-        },
-    )
-
-
-def test_a_user_agent_already_unmarked_is_not_overridden() -> None:
-    driver = _driver(MASKED_USER_AGENT)
-
-    assert mask_headless_user_agent(driver) is None
-    driver.execute_cdp_cmd.assert_not_called()

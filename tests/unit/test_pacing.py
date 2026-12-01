@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Sequence
 
 import pytest
@@ -12,7 +13,7 @@ from linkedin_jobs_scraper.query import Query, QueryOptions
 from linkedin_jobs_scraper.strategies import authenticated_strategy
 from linkedin_jobs_scraper.utils.pacing import Pacer
 
-from .test_job_events import FakeDriver, scraper_module
+from .test_job_events import FakePage, fake_browser, install_fake_clock, scraper_module
 
 
 def _refuse(pacer: Pacer, times: int) -> None:
@@ -79,7 +80,7 @@ def test_a_ceiling_below_the_floor_is_rejected() -> None:
         Pacer(floor=2, ceiling=1)
 
 
-class PacedBrowser(FakeDriver):
+class PacedBrowser(FakePage):
     """Shows one job per reading: the document on screen after that job, and its refused requests.
 
     The first `refused_searches` times a page of results is opened, LinkedIn answers with a 429;
@@ -96,11 +97,12 @@ class PacedBrowser(FakeDriver):
         self.searches = 0
         self.on_search = False
 
-    def get(self, url: str) -> None:
+    def navigate(self, url: str) -> None:
+        super().navigate(url)
         self.on_search = '/jobs/search' in url
         self.searches += self.on_search
 
-    def execute_script(self, script: str, *args: str) -> object:
+    def answer(self, script: str, arg: object) -> object:
         if 'performance.timeOrigin' in script:
             reading = next(self.readings)
             return list(reading) if reading else None
@@ -108,24 +110,31 @@ class PacedBrowser(FakeDriver):
             return self.job_ids
         if self.on_search and self.searches <= self.refused_searches:
             return 429 if 'responseStatus' in script else None
-        return super().execute_script(script, *args)
+        return super().answer(script, arg)
 
 
 @pytest.fixture
 def sleeps(monkeypatch: pytest.MonkeyPatch) -> list[float]:
     """The sleeps of the runs, none of which is slept."""
+    clock = install_fake_clock(monkeypatch)
     slept: list[float] = []
-    monkeypatch.setattr(authenticated_strategy, 'sleep', slept.append)
+    advance = clock.sleep
+
+    async def sleep(seconds: float) -> None:
+        slept.append(seconds)
+        await advance(seconds)
+
+    monkeypatch.setattr(asyncio, 'sleep', sleep)
     monkeypatch.setattr(scraper_module.Config, 'LI_AT_COOKIE', 'session-value')
     return slept
 
 
-def _run(monkeypatch: pytest.MonkeyPatch, driver: PacedBrowser) -> list[EventMetrics]:
-    monkeypatch.setattr(scraper_module, 'build_driver', lambda *_a, **_k: driver)
+def _run(monkeypatch: pytest.MonkeyPatch, page: PacedBrowser) -> list[EventMetrics]:
+    monkeypatch.setattr(scraper_module, 'open_browser', fake_browser(page))
     scraper = LinkedinScraper()
     reported: list[EventMetrics] = []
     scraper.on(Events.METRICS, reported.append)
-    options = QueryOptions(locations=['103350119'], limit=len(driver.job_ids))
+    options = QueryOptions(locations=['103350119'], limit=len(page.job_ids))
     scraper.run(Query(query='engineer', options=options))
     return reported
 
@@ -226,11 +235,11 @@ def test_a_reading_that_cannot_be_compared_is_not_clean_work(
 def test_a_refused_page_is_asked_for_again_after_a_wait_and_slows_the_run(
     monkeypatch: pytest.MonkeyPatch, sleeps: list[float]
 ) -> None:
-    driver = PacedBrowser([(1, 0)], refused_searches=2)
-    (metrics,) = _run(monkeypatch, driver)
+    page = PacedBrowser([(1, 0)], refused_searches=2)
+    (metrics,) = _run(monkeypatch, page)
 
     assert (metrics.processed, metrics.throttled, metrics.pace) == (1, 2, 3.2)
-    assert driver.searches == 3
+    assert page.searches == 3
     # 5 and 15 seconds, give or take half
     assert any(2.5 <= seconds <= 7.5 and seconds != 3.2 for seconds in sleeps)
     assert any(7.5 <= seconds <= 22.5 for seconds in sleeps)
@@ -239,7 +248,7 @@ def test_a_refused_page_is_asked_for_again_after_a_wait_and_slows_the_run(
 def test_a_page_refused_every_time_is_given_up_after_three_waits(
     monkeypatch: pytest.MonkeyPatch, sleeps: list[float]
 ) -> None:
-    driver = PacedBrowser([(1, 0)], refused_searches=100)
+    page = PacedBrowser([(1, 0)], refused_searches=100)
 
-    assert _run(monkeypatch, driver) == []
-    assert driver.searches == 4
+    assert _run(monkeypatch, page) == []
+    assert page.searches == 4
