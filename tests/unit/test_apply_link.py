@@ -6,6 +6,7 @@ import asyncio
 
 import pytest
 
+from linkedin_jobs_scraper.config import Config
 from linkedin_jobs_scraper.events import EventData, EventNotFound, Events
 from linkedin_jobs_scraper.linkedin_scraper import LinkedinScraper
 from linkedin_jobs_scraper.query import Query, QueryOptions
@@ -25,8 +26,10 @@ OTHER_URL = 'https://example.com/elsewhere'
 
 
 @pytest.fixture(autouse=True)
-def fake_clock(monkeypatch: pytest.MonkeyPatch) -> None:
+def signed_in(monkeypatch: pytest.MonkeyPatch) -> None:
     install_fake_clock(monkeypatch)
+    # A session cookie, so no run looks for a profile on this machine
+    monkeypatch.setattr(Config, 'LI_AT_COOKIE', 'session-value')
 
 
 def _apply_links(monkeypatch: pytest.MonkeyPatch, browser_type: type[SignedInBrowser]) -> list[str]:
