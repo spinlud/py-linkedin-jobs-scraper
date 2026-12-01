@@ -40,6 +40,6 @@ The package drives the installed Chrome through Patchright, a fork of Playwright
 - **CI challenges depend on the runner's network, not on the stack.** Selenium, Patchright and Pydoll all got a session on Azure runners. A reCAPTCHA came only from an AWS runner. Earlier notes that Selenium is challenged on every CI run did not record the network.
 - **Patchright's Python port rests on one maintainer.** The fallback to plain Playwright keeps the API and loses only the stealth.
 - **`chrome_options` and `chrome_executable_path` are replaced** with no compatibility shim.
-- **Headless Chrome reports an 800x600 screen on every stack.** The move does not fix it.
+- **Headless Chrome reports an 800x600 screen on every stack.** The port sets the headless screen with `--screen-info`, to be confirmed by the fingerprint rerun; Selenium keeps 800x600.
 
 The evidence is on the issue [Map: choose the browser-automation stack](https://github.com/spinlud/py-linkedin-jobs-scraper/issues/139) and its tickets.
