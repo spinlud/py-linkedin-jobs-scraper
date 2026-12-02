@@ -44,8 +44,6 @@ class CliConfig:
     slow_mo: float = DEFAULT_SLOW_MO
     no_adaptive_slow_mo: bool = False
     page_load_timeout: int = DEFAULT_PAGE_LOAD_TIMEOUT
-    chrome_executable_path: str | None = None
-    chrome_binary_location: str | None = None
     chrome_user_data_dir: str | None = None
     interactive_login: bool = False
 
@@ -141,12 +139,6 @@ def _add_driver_arguments(parser: argparse.ArgumentParser) -> None:
         default=DEFAULT_PAGE_LOAD_TIMEOUT,
         metavar='SECONDS',
         help='Page load timeout in seconds (default: %(default)s)',
-    )
-    group.add_argument(
-        '--chrome-executable-path', default=None, metavar='PATH', help='Path to chromedriver'
-    )
-    group.add_argument(
-        '--chrome-binary-location', default=None, metavar='PATH', help='Path to the Chrome binary'
     )
     group.add_argument(
         '--chrome-profile',
@@ -297,8 +289,6 @@ def _add_login_arguments(parser: argparse.ArgumentParser) -> None:
         help='Chrome user data directory holding the LinkedIn session, created or reused '
         '(default: ~/.lijs/chrome-profile)',
     )
-    parser.add_argument('--chrome-executable-path', default=None, help='Path to chromedriver')
-    parser.add_argument('--chrome-binary-location', default=None, help='Path to the Chrome binary')
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -360,8 +350,6 @@ def _namespace_to_config(namespace: argparse.Namespace) -> CliConfig:
         slow_mo=getattr(namespace, 'slow_mo', DEFAULT_SLOW_MO),
         no_adaptive_slow_mo=getattr(namespace, 'no_adaptive_slow_mo', False),
         page_load_timeout=getattr(namespace, 'page_load_timeout', DEFAULT_PAGE_LOAD_TIMEOUT),
-        chrome_executable_path=getattr(namespace, 'chrome_executable_path', None),
-        chrome_binary_location=getattr(namespace, 'chrome_binary_location', None),
         chrome_user_data_dir=getattr(namespace, 'chrome_user_data_dir', None),
         interactive_login=getattr(namespace, 'interactive_login', False),
         out_format=getattr(namespace, 'out_format', None),

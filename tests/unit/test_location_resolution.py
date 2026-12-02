@@ -13,18 +13,11 @@ from linkedin_jobs_scraper.exceptions import LocationResolutionError
 from linkedin_jobs_scraper.linkedin_scraper import LinkedinScraper
 from linkedin_jobs_scraper.query import Query, QueryOptions
 from linkedin_jobs_scraper.utils.location_picker import PickedLocation
+from tests.unit.test_job_events import FakePage, fake_browser
 
 scraper_module = importlib.import_module('linkedin_jobs_scraper.linkedin_scraper')
 
 LOCATION = 'Nowhere Town'
-
-
-class FakeDriver:
-    def quit(self) -> None:
-        pass
-
-    def get_cookie(self, _name: str) -> None:
-        return None
 
 
 class FakeStrategy:
@@ -35,15 +28,15 @@ class FakeStrategy:
         self.runs: list[str] = []
         self.expected_locations: list[str] = []
 
-    def resolve_location(self, _driver: object, _tag: str, name: str) -> PickedLocation | None:
+    async def resolve_location(self, _page: object, _tag: str, name: str) -> PickedLocation | None:
         self.resolved.append(name)
         if self.failure:
             raise LocationResolutionError(f'Could not operate the location picker for {name!r}')
         return self.picked
 
-    def run(
+    async def run(
         self,
-        _driver: object,
+        _page: object,
         search_url: str,
         _query: object,
         _location: str,
@@ -56,7 +49,7 @@ class FakeStrategy:
 
 def _scraper(monkeypatch: pytest.MonkeyPatch, strategy: FakeStrategy) -> LinkedinScraper:
     monkeypatch.setattr(Config, 'LI_AT_COOKIE', 'session-value')
-    monkeypatch.setattr(scraper_module, 'build_driver', lambda *_a, **_k: FakeDriver())
+    monkeypatch.setattr(scraper_module, 'open_browser', fake_browser(FakePage()))
     scraper = LinkedinScraper()
     monkeypatch.setattr(scraper, '_strategy', strategy)
     return scraper

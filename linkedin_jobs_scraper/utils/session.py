@@ -1,12 +1,12 @@
 """The cookies a LinkedIn session is made of: reading them, and injecting them."""
 
-from time import sleep, time
+import asyncio
+from time import time
 
-from selenium.webdriver.remote.webdriver import WebDriver
-
+from .browser import Page
 from .browser_errors import BROWSER_ERRORS
 from .logger import warn
-from .page_script import as_str, read_cookie_value, run_script
+from .page_script import Deadline, as_str, run_script
 
 SESSION_COOKIE_NAME = 'li_at'
 
@@ -37,76 +37,81 @@ REMEMBER_COOKIE_MAX_AGE = 365 * 24 * 60 * 60
 # leaving the cookie in the jar. Both have been observed on the same cookie.
 SIGN_IN_PATHS = ('/uas/login', '/login', '/checkpoint/lg/login', '/authwall')
 
-# How long to wait for a navigation to put the browser back on LinkedIn. The driver uses a
-# 'none' page load strategy, so a navigation returns long before its page is on screen.
+# How long to wait for a navigation to put the browser back on LinkedIn. A navigation returns
+# as soon as its response starts to arrive, long before its page is on screen.
 DOMAIN_WAIT_TIMEOUT = 10
 
+POLL_INTERVAL = 0.1
 
-def is_on_linkedin(driver: WebDriver) -> bool:
+
+async def is_on_linkedin(page: Page) -> bool:
     """
     Return True if the browser is showing a document served by LinkedIn
 
-    Everything below reads or writes the cookie jar, and the jar the driver exposes is the
-    one belonging to the page the browser is on. On an error page - a network failure, or the
-    HTTP 429 LinkedIn answers a fast run with - it reads empty whatever the browser holds,
-    and injecting a cookie there raises. So no conclusion about a session may be drawn
-    without asking this first.
+    Everything below reads or writes the cookies of the document on screen. On an error page -
+    a network failure, or the HTTP 429 LinkedIn answers a fast run with - there are none,
+    whatever the browser holds. So no conclusion about a session may be drawn without asking
+    this first.
 
-    :param driver: WebDriver
+    :param page: Page
     :return: bool
     """
 
     try:
-        hostname = run_script(driver, 'return document.location.hostname')
+        hostname = await run_script(page, '() => document.location.hostname')
     except BROWSER_ERRORS:
         return False
 
     return as_str(hostname or '', 'hostname').endswith('linkedin.com')
 
 
-def wait_for_linkedin(driver: WebDriver, timeout: float = DOMAIN_WAIT_TIMEOUT) -> bool:
+async def wait_for_linkedin(page: Page, timeout: float = DOMAIN_WAIT_TIMEOUT) -> bool:
     """
     Poll until the browser is on a LinkedIn document
-    :param driver: WebDriver
+    :param page: Page
     :param timeout: float
     :return: bool
     """
 
-    elapsed: float = 0
-    sleep_time = 0.1
+    deadline = Deadline(timeout)
 
-    while elapsed < timeout:
-        if is_on_linkedin(driver):
+    while not deadline.is_past():
+        if await is_on_linkedin(page):
             return True
 
-        sleep(sleep_time)
-        elapsed += sleep_time
+        await asyncio.sleep(POLL_INTERVAL)
 
     return False
 
 
-def get_cookie(driver: WebDriver, name: str) -> str | None:
+async def get_cookie(page: Page, name: str) -> str | None:
     """
-    Read a cookie held by the browser for the page it is on
-    :param driver: WebDriver
+    Read a cookie the document on screen would be sent, by the url it was served from
+    :param page: Page
     :param name: str
     :return: str
     """
 
+    url = page.url
+
+    # Chrome's own error page, and a tab that has loaded nothing yet, are sent no cookie
+    if not url.startswith(('https://', 'http://')):
+        return None
+
     try:
-        cookie: object = driver.get_cookie(name)
+        cookies = await page.context.cookies(url)
     except BROWSER_ERRORS:
         return None
 
-    return read_cookie_value(cookie)
+    return next((cookie['value'] for cookie in cookies if cookie['name'] == name), None)
 
 
-def set_cookie(
-    driver: WebDriver, name: str, value: str, domain: str, max_age: int | None = None
+async def set_cookie(
+    page: Page, name: str, value: str, domain: str, max_age: int | None = None
 ) -> bool:
     """
     Inject a cookie into the browser
-    :param driver: WebDriver
+    :param page: Page
     :param name: str
     :param value: str
     :param domain: str
@@ -114,41 +119,60 @@ def set_cookie(
     :return: bool
     """
 
-    cookie: dict[str, str | int] = {'name': name, 'value': value, 'domain': domain}
-
-    if max_age is not None:
-        cookie['expiry'] = int(time() + max_age)
-
     try:
-        driver.add_cookie(cookie)
+        await page.context.add_cookies(
+            [
+                {
+                    'name': name,
+                    'value': value,
+                    'domain': domain,
+                    'path': '/',
+                    # -1 is a cookie the browser drops when it closes
+                    'expires': -1 if max_age is None else int(time() + max_age),
+                }
+            ]
+        )
         return True
     except BROWSER_ERRORS as e:
         warn(f'Failed to set the {name} cookie', e)
         return False
 
 
-def get_session_cookie(driver: WebDriver) -> str | None:
+async def delete_session_cookie(page: Page) -> None:
     """
-    Read the session cookie currently held by the browser
-    :param driver: WebDriver
+    Remove the session cookie from the browser
+    :param page: Page
+    :return: None
+    """
+
+    try:
+        await page.context.clear_cookies(name=SESSION_COOKIE_NAME)
+    except BROWSER_ERRORS:
+        pass
+
+
+async def get_session_cookie(page: Page) -> str | None:
+    """
+    Read the session cookie the document on screen would be sent
+    :param page: Page
     :return: str
     """
 
-    return get_cookie(driver, SESSION_COOKIE_NAME)
+    return await get_cookie(page, SESSION_COOKIE_NAME)
 
 
-def set_session_cookie(driver: WebDriver, li_at: str) -> bool:
+async def set_session_cookie(page: Page, li_at: str) -> bool:
     """
     Inject a session cookie into the browser
-    :param driver: WebDriver
+    :param page: Page
     :param li_at: str
     :return: bool
     """
 
-    return set_cookie(driver, SESSION_COOKIE_NAME, li_at, SESSION_COOKIE_DOMAIN)
+    return await set_cookie(page, SESSION_COOKIE_NAME, li_at, SESSION_COOKIE_DOMAIN)
 
 
-def set_remember_me_cookies(driver: WebDriver, li_rm: str, bcookie: str) -> bool:
+async def set_remember_me_cookies(page: Page, li_rm: str, bcookie: str) -> bool:
     """
     Inject the credential LinkedIn accepts in place of a password
 
@@ -157,14 +181,14 @@ def set_remember_me_cookies(driver: WebDriver, li_rm: str, bcookie: str) -> bool
     persistent profile keeps them and can renew its own session once the environment that
     supplied them is gone.
 
-    :param driver: WebDriver
+    :param page: Page
     :param li_rm: str
     :param bcookie: str
     :return: bool
     """
 
-    return set_cookie(
-        driver, REMEMBER_COOKIE_NAME, li_rm, REMEMBER_COOKIE_DOMAIN, REMEMBER_COOKIE_MAX_AGE
-    ) and set_cookie(
-        driver, BROWSER_ID_COOKIE_NAME, bcookie, BROWSER_ID_COOKIE_DOMAIN, REMEMBER_COOKIE_MAX_AGE
+    return await set_cookie(
+        page, REMEMBER_COOKIE_NAME, li_rm, REMEMBER_COOKIE_DOMAIN, REMEMBER_COOKIE_MAX_AGE
+    ) and await set_cookie(
+        page, BROWSER_ID_COOKIE_NAME, bcookie, BROWSER_ID_COOKIE_DOMAIN, REMEMBER_COOKIE_MAX_AGE
     )

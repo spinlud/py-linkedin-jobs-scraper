@@ -213,10 +213,6 @@ def test_build_scraper_kwargs_flags_and_passthrough() -> None:
                 '1.5',
                 '--page-load-timeout',
                 '30',
-                '--chrome-executable-path',
-                '/bin/chromedriver',
-                '--chrome-binary-location',
-                '/bin/chrome',
                 '--chrome-user-data-dir',
                 '/tmp/profile',
                 '--interactive-login',
@@ -228,12 +224,19 @@ def test_build_scraper_kwargs_flags_and_passthrough() -> None:
     assert kwargs['adaptive_slow_mo'] is False
     assert kwargs['slow_mo'] == 1.5
     assert kwargs['page_load_timeout'] == 30
-    assert kwargs['chrome_executable_path'] == '/bin/chromedriver'
-    assert kwargs['chrome_binary_location'] == '/bin/chrome'
     assert kwargs['chrome_user_data_dir'] == '/tmp/profile'
     assert kwargs['interactive_login'] is True
     assert 'max_workers' not in kwargs
     assert 'chrome_options' not in kwargs
+    assert 'chrome_executable_path' not in kwargs
+    assert 'chrome_binary_location' not in kwargs
+
+
+@pytest.mark.parametrize('flag', ['--chrome-executable-path', '--chrome-binary-location'])
+@pytest.mark.parametrize('command', [['jobs', 'python'], ['job', '123456789'], ['login']])
+def test_a_removed_browser_flag_is_refused(command: list[str], flag: str) -> None:
+    with pytest.raises(SystemExit):
+        parse_args([*command, flag, '/bin/chrome'])
 
 
 # --- describe_locations ---------------------------------------------------

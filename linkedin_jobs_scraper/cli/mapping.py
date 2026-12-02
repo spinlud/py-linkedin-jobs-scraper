@@ -29,8 +29,6 @@ class ScraperKwargs(TypedDict):
     slow_mo: float
     adaptive_slow_mo: bool
     page_load_timeout: int
-    chrome_executable_path: str | None
-    chrome_binary_location: str | None
     chrome_user_data_dir: str | None
     interactive_login: bool
 
@@ -65,14 +63,12 @@ WORKPLACE_CHOICES = _kebab_map(OnSiteOrRemoteFilters)
 
 
 def build_scraper_kwargs(config: CliConfig) -> ScraperKwargs:
-    """Map driver flags onto LinkedinScraper.__init__ keyword arguments."""
+    """Map browser flags onto LinkedinScraper.__init__ keyword arguments."""
     return {
         'headless': not config.no_headless,
         'slow_mo': config.slow_mo,
         'adaptive_slow_mo': not config.no_adaptive_slow_mo,
         'page_load_timeout': config.page_load_timeout,
-        'chrome_executable_path': config.chrome_executable_path,
-        'chrome_binary_location': config.chrome_binary_location,
         'chrome_user_data_dir': config.chrome_user_data_dir,
         'interactive_login': config.interactive_login,
     }

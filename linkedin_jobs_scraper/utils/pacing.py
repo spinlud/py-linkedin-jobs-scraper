@@ -1,5 +1,3 @@
-import threading
-
 # The floor of a floor: a run is never allowed to ask faster than this, whatever the pacer
 # is doing. It also removes the degenerate configuration - a slow_mo of 0 gave a ceiling of
 # min(PACING_CEILING_LIMIT, 0) = 0, so adaptation was silently inert - and it guarantees an
@@ -30,9 +28,9 @@ class Pacer:
     comfortable for 200, and one safe for 200 wastes minutes on a run of 25. The number a run
     should sleep is therefore not knowable before it starts, only discoverable while it runs.
 
-    One instance serves a whole `LinkedinScraper`, so it is shared by every query thread and
-    locked accordingly: the limit is enforced per account, which makes a 429 seen by one
-    worker a reason for all of them to slow down.
+    One instance serves a whole `LinkedinScraper`, so it outlives each query: the limit is
+    enforced per account, which makes a 429 seen by one query a reason for the next to start
+    slower.
 
     A pacer whose ceiling equals its floor is inert - `min(delay * factor, ceiling)` cannot
     move - which is what an opted out caller gets, at no cost to the sleep sites, which go on
@@ -48,7 +46,6 @@ class Pacer:
         self._delay = floor
         self._clean_streak = 0
         self._throttled_count = 0
-        self._lock = threading.Lock()
 
     @property
     def delay(self) -> float:
@@ -57,8 +54,7 @@ class Pacer:
         :return: float
         """
 
-        with self._lock:
-            return self._delay
+        return self._delay
 
     @property
     def throttled_count(self) -> int:
@@ -67,8 +63,7 @@ class Pacer:
         :return: int
         """
 
-        with self._lock:
-            return self._throttled_count
+        return self._throttled_count
 
     def throttled(self) -> float:
         """
@@ -80,12 +75,11 @@ class Pacer:
         :return: float the new delay
         """
 
-        with self._lock:
-            self._throttled_count += 1
-            self._clean_streak = 0
-            self._delay = min(self._delay * PACING_INCREASE_FACTOR, self._ceiling)
+        self._throttled_count += 1
+        self._clean_streak = 0
+        self._delay = min(self._delay * PACING_INCREASE_FACTOR, self._ceiling)
 
-            return self._delay
+        return self._delay
 
     def clean(self) -> float:
         """
@@ -93,13 +87,12 @@ class Pacer:
         :return: float the new delay
         """
 
-        with self._lock:
-            self._clean_streak += 1
+        self._clean_streak += 1
 
-            if self._clean_streak < CLEAN_RUN_BEFORE_EASING:
-                return self._delay
-
-            self._clean_streak = 0
-            self._delay = max(self._delay / PACING_EASE_FACTOR, self._floor)
-
+        if self._clean_streak < CLEAN_RUN_BEFORE_EASING:
             return self._delay
+
+        self._clean_streak = 0
+        self._delay = max(self._delay / PACING_EASE_FACTOR, self._floor)
+
+        return self._delay

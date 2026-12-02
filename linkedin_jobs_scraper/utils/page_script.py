@@ -1,37 +1,76 @@
 """Where the browser's answers enter Python.
 
-Selenium types what a script, a CDP command or a cookie answers as Any, which would silence the
-type checker wherever it flows. The functions here hand it over as an unchecked object, and the
-readers narrow it, naming the field that does not hold what is expected of it.
+Playwright types what a script answers as Any, which would silence the type checker wherever it
+flows. The functions here hand it over as an unchecked object, and the readers narrow it, naming
+the field that does not hold what is expected of it.
+
+Every script is a function expression taking at most one argument, and runs in Patchright's
+isolated world: it sees the page's DOM and the standard Web APIs, never the page's own globals.
 """
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Iterator, Mapping
-
-from selenium.webdriver.remote.webdriver import WebDriver
+from time import monotonic
+from typing import TYPE_CHECKING
 
 from .job_record import RawAnchor, RawJobDetails, RawJobRecord
+
+if TYPE_CHECKING:
+    from .browser import Page
+
+# An evaluate issued while a navigation is pending waits for the new document to commit, so
+# none is left unbounded: a polling loop gives it what is left of its own deadline, and a
+# single read this long.
+SCRIPT_TIMEOUT = 10
+
+# The least an evaluate is given, so a deadline already spent still allows one read
+MIN_SCRIPT_TIMEOUT = 0.5
 
 
 class PageAnswerError(ValueError):
     """The browser answered with a shape its reader does not know."""
 
 
-def run_script(driver: WebDriver, script: str, *args: object) -> object:
-    # The typed local is what turns Selenium's Any into an object, here and below
-    answer: object = driver.execute_script(script, *args)
+async def run_script(
+    page: Page, script: str, arg: object = None, timeout: float = SCRIPT_TIMEOUT
+) -> object:
+    """
+    Evaluate a function expression on the page, in the isolated world
+    :param page: Page
+    :param script: str a function expression taking at most one argument
+    :param arg: object
+    :param timeout: float seconds
+    :return: object the answer, unchecked
+    :raises asyncio.TimeoutError: when the page has not answered in time
+    """
+
+    # The typed local is what turns Playwright's Any into an object
+    answer: object = await asyncio.wait_for(page.evaluate(script, arg), timeout)
     return answer
 
 
-def run_async_script(driver: WebDriver, script: str, *args: object) -> object:
-    answer: object = driver.execute_async_script(script, *args)
-    return answer
+class Deadline:
+    """The end of a polling loop, on a clock no evaluate can hold back"""
 
+    __slots__ = ('_end',)
 
-def run_cdp(driver: WebDriver, command: str, params: dict[str, object]) -> object:
-    answer: object = driver.execute_cdp_cmd(command, params)
-    return answer
+    def __init__(self, timeout: float) -> None:
+        self._end = monotonic() + timeout
+
+    def remaining(self) -> float:
+        return max(0.0, self._end - monotonic())
+
+    def is_past(self) -> bool:
+        return monotonic() >= self._end
+
+    def script_timeout(self) -> float:
+        """
+        How long an evaluate issued now may take
+        :return: float seconds
+        """
+        return max(self.remaining(), MIN_SCRIPT_TIMEOUT)
 
 
 def _unexpected(key: str, expected: str, value: object) -> PageAnswerError:
@@ -133,25 +172,6 @@ def read_suggestions(answer: object) -> Iterator[dict[str, str]]:
     # Read one at a time, so a pick stops before the suggestions after it
     for suggestion in as_list(answer, 'suggestions'):
         yield _read_suggestion(suggestion)
-
-
-def read_cookie_value(answer: object) -> str | None:
-    if not answer:
-        return None
-    value = as_mapping(answer, 'cookie').get('value')
-    return None if value is None else as_str(value, 'value')
-
-
-def read_target_infos(answer: object) -> list[object]:
-    """
-    The targets listed by Target.getTargets, each left to its user to read
-    :param answer: object
-    :return: list[object]
-    """
-    if not answer:
-        return []
-    raw = as_mapping(answer, 'targets')
-    return read_list(raw, 'targetInfos') if 'targetInfos' in raw else []
 
 
 def read_throttle_reading(answer: object) -> tuple[float, int]:

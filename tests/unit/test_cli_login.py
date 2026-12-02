@@ -10,40 +10,36 @@ from collections.abc import Callable
 
 import pytest
 
-from linkedin_jobs_scraper.exceptions import ChromedriverResolutionException
+from linkedin_jobs_scraper.utils.browser import Error
 
 # The cli package re-exports the main() function under the submodule's name, so the module
 # itself is loaded by path to patch the sign_in it looks up.
 main_module = importlib.import_module('linkedin_jobs_scraper.cli.main')
 
 PROFILE = '/home/user/.linkedin-jobs-scraper'
-RESOLUTION_MESSAGE = (
-    'Unable to obtain driver for chrome. '
-    'Pass --chrome-executable-path to use a specific chromedriver.'
-)
+LAUNCH_MESSAGE = "Chromium distribution 'chrome' is not found at /opt/google/chrome/chrome"
 
 
-def _raise(error: Exception) -> Callable[[object, object, object], None]:
-    def _sign_in(*_args: object) -> None:
+def _raise(error: Exception) -> Callable[[object], None]:
+    def _sign_in(_profile: object) -> None:
         raise error
 
     return _sign_in
 
 
-def test_login_reports_chromedriver_resolution_failure_without_traceback(
+def test_login_reports_a_browser_that_cannot_start_without_traceback(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    monkeypatch.setattr(
-        main_module, 'sign_in', _raise(ChromedriverResolutionException(RESOLUTION_MESSAGE))
-    )
+    error = Error(f'{LAUNCH_MESSAGE}\nRun "patchright install chrome"')
+    monkeypatch.setattr(main_module, 'sign_in', _raise(error))
 
     exit_code = main_module.main(['login', '--chrome-user-data-dir', PROFILE, '--no-color'])
     captured = capsys.readouterr()
 
-    assert exit_code != 0
-    assert f'error: {RESOLUTION_MESSAGE}' in captured.err
-    assert '--chrome-executable-path' in captured.err
+    assert exit_code == 1
+    assert f'error: {LAUNCH_MESSAGE}\n' in captured.err
+    assert 'patchright install' not in captured.err
     assert 'Traceback' not in captured.err
     assert 'Traceback' not in captured.out
 

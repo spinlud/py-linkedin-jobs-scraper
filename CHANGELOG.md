@@ -3,6 +3,30 @@
 Notable releases of `linkedin-jobs-scraper` are recorded here, in the format of
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Added
+
+- `run_async` and `scrape_job_async`, to await from a running event loop such as Jupyter's.
+- A callback can be a coroutine function; the run awaits it before going on.
+
+### Changed
+
+- The installed Google Chrome is driven through Patchright instead of Selenium and chromedriver:
+  no driver is resolved or downloaded, and Chromium is not supported.
+- `run` and `scrape_job` raise `RuntimeError` when called inside a running event loop.
+- The queries of a run go one after another, each in its own browser.
+- `has_credentials` and `ensure_session` of `linkedin_jobs_scraper.login` are coroutines.
+
+### Removed
+
+- The `chrome_executable_path`, `chrome_binary_location`, `chrome_options` and `max_workers`
+  parameters of `LinkedinScraper`, and the `executable_path` and `binary_location` parameters of
+  `sign_in`.
+- The `--chrome-executable-path` and `--chrome-binary-location` CLI flags.
+- `ChromedriverResolutionException`.
+- `LinkedinScraper.emit`: events reach callbacks registered with `on`.
+
 ## [9.1.1] - 2026-11-26
 
 ### Changed
