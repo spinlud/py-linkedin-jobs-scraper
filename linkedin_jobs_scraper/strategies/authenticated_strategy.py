@@ -185,20 +185,21 @@ READ_JOB_CARD_SCRIPT = r"""([selector, jobId]) => {
 }"""
 
 # Finds a job's "About the job" section, or null while it is not on the page. The section has
-# no stable key of its own, so it is found by its heading, the label LinkedIn shows (the browser
-# runs in English), and tied to the job by the link to the job's own page in the same column.
-# On the single job page that page is the one on screen, and the column may hold no such link.
+# no stable key of its own and its heading is in the account's language, so it is the first
+# posting box of the job's column outside the id-keyed components (which hold "About the
+# company"), up to its nearest container with a heading. The column is tied to the job by a link
+# to the job's own page, or on the single job page by that page being the one on screen.
 FIND_ABOUT_THE_JOB = r"""
     const findAboutTheJob = jobId => {
         const path = `/jobs/view/${jobId}/`;
         const onJobPage = location.pathname.startsWith(path);
 
-        for (const heading of document.querySelectorAll('h2')) {
-            if ((heading.innerText || '').trim() !== 'About the job') {
+        for (const box of document.querySelectorAll('[data-testid="expandable-text-box"]')) {
+            if (box.closest('[componentkey^="JobDetails"]')) {
                 continue;
             }
 
-            const column = heading.closest('[data-testid="lazy-column"]') || document.body;
+            const column = box.closest('[data-testid="lazy-column"]') || document.body;
             const linked = Array.from(column.querySelectorAll('a[href]'))
                 .some(a => new URL(a.href, location.href).pathname.startsWith(path));
 
@@ -206,10 +207,8 @@ FIND_ABOUT_THE_JOB = r"""
                 continue;
             }
 
-            // The section is the heading's nearest container that also holds the posting
-            let section = heading.parentElement;
-            while (section && section !== column
-                && !section.querySelector('[data-testid="expandable-text-box"]')) {
+            let section = box.parentElement;
+            while (section && section !== column && !section.querySelector('h2')) {
                 section = section.parentElement;
             }
 

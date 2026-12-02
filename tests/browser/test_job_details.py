@@ -39,3 +39,17 @@ def test_the_details_of_the_job_on_screen_are_read(linkedin: FakeLinkedin) -> No
 def test_the_details_of_another_job_are_not_read_as_this_ones(linkedin: FakeLinkedin) -> None:
     # The panel still shows the previous job while the clicked one loads
     assert read_details_on_panel_of(SHOWN, OTHER) is None
+
+
+def test_the_details_are_read_whatever_the_accounts_language(linkedin: FakeLinkedin) -> None:
+    async def run() -> RawJobDetails | None:
+        async with open_browser() as page:
+            await page.set_content(
+                pages.job_details(SHOWN).replace('About the job', 'Descrizione del lavoro')
+            )
+            return await AuthenticatedStrategy._read_job_details(page, SHOWN, timeout=2)
+
+    details = asyncio.run(run())
+
+    assert details is not None
+    assert 'Lexroom is building the AI platform' in details['description_text']
