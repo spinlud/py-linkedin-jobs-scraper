@@ -116,6 +116,34 @@ def test_a_cookie_jar_that_cannot_be_read_says_nothing_about_the_session() -> No
     assert lost is False
 
 
+class UrlScopedContext(FakeContext):
+    """A jar holding the session for LinkedIn, and sending it to no other site."""
+
+    async def cookies(self, urls: str | Sequence[str] | None = None) -> list[dict[str, str]]:
+        assert isinstance(urls, str)
+        return await super().cookies() if urls.startswith('https://www.linkedin.com/') else []
+
+
+class LeavingLinkedinPage(FakePage):
+    """A LinkedIn page that navigates off LinkedIn once its hostname has been read."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.context = UrlScopedContext()
+
+    def answer(self, script: str, arg: object) -> object:
+        if 'hostname' in script:
+            self.navigate('https://third-party.test/')
+            return 'www.linkedin.com'
+        return super().answer(script, arg)
+
+
+def test_a_page_that_leaves_linkedin_while_judged_says_nothing_about_the_session() -> None:
+    lost = asyncio.run(AuthenticatedStrategy._is_session_lost(LeavingLinkedinPage()))  # type: ignore[arg-type]  # a fake page
+
+    assert lost is False
+
+
 class UnreadableListPage(FakePage):
     """A results page whose job list fails every read."""
 
