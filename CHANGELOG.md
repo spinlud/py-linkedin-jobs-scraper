@@ -43,6 +43,8 @@ Notable releases of `linkedin-jobs-scraper` are recorded here, in the format of
 
 ### Fixed
 
+- `sign_in` accepts a profile path with `..` in it, and a sign in that cannot create the profile
+  leaves a parent directory it created in place if anything else has written to it.
 - Every job ended in "Timeout on loading job details": LinkedIn no longer keys the "About the
   job" section by the job id. It is found as the posting in the column holding a link to the job,
   whatever the account's language.
