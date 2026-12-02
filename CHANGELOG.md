@@ -43,6 +43,12 @@ Notable releases of `linkedin-jobs-scraper` are recorded here, in the format of
 
 ### Fixed
 
+- A session LinkedIn refused mid-run that no credential could replace now aborts the run with
+  `INVALID_SESSION` and `InvalidCookieException`, instead of skipping the location silently.
+- A feed that fails to open while a session is being reissued skips the location instead of
+  aborting the run with `InvalidCookieException`.
+- A job that times out on a session LinkedIn cleared ends the page and rebuilds the session,
+  instead of failing every job left on it.
 - Every job ended in "Timeout on loading job details": LinkedIn no longer keys the "About the
   job" section by the job id. It is found as the posting in the column holding a link to the job,
   whatever the account's language.
