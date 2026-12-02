@@ -16,7 +16,7 @@ from linkedin_jobs_scraper.utils import location_picker
 from linkedin_jobs_scraper.utils.browser import Error
 from linkedin_jobs_scraper.utils.location_picker import read_applied_location
 from linkedin_jobs_scraper.utils.page_script import MIN_SCRIPT_TIMEOUT
-from linkedin_jobs_scraper.utils.session import wait_for_linkedin
+from linkedin_jobs_scraper.utils.session import is_linkedin_host, wait_for_linkedin
 from tests.unit.test_job_events import (
     JOB_IDS,
     FakeContext,
@@ -142,6 +142,24 @@ def test_a_page_that_leaves_linkedin_while_judged_says_nothing_about_the_session
     lost = asyncio.run(AuthenticatedStrategy._is_session_lost(LeavingLinkedinPage()))  # type: ignore[arg-type]  # a fake page
 
     assert lost is False
+
+
+@pytest.mark.parametrize(
+    ('hostname', 'is_linkedin'),
+    [
+        ('www.linkedin.com', True),
+        ('linkedin.com', True),
+        ('uk.linkedin.com', True),
+        ('notlinkedin.com', False),
+        ('linkedin.com.example', False),
+        ('', False),
+        (None, False),
+    ],
+)
+def test_only_linkedin_and_its_subdomains_are_linkedin(
+    hostname: str | None, is_linkedin: bool
+) -> None:
+    assert is_linkedin_host(hostname) is is_linkedin
 
 
 class UnreadableListPage(FakePage):

@@ -47,12 +47,12 @@ POLL_INTERVAL = 0.1
 
 def is_linkedin_host(hostname: str | None) -> bool:
     """
-    Return True if hostname is LinkedIn's
+    Return True if hostname is linkedin.com or one of its subdomains
     :param hostname: str | None
     :return: bool
     """
 
-    return (hostname or '').endswith('linkedin.com')
+    return hostname == 'linkedin.com' or (hostname or '').endswith('.linkedin.com')
 
 
 def is_linkedin_url(url: str) -> bool:
