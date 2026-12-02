@@ -3,6 +3,14 @@
 Notable releases of `linkedin-jobs-scraper` are recorded here, in the format of
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Fixed
+
+- Every job ended in "Timeout on loading job details": LinkedIn no longer keys the "About the
+  job" section by the job id. It is found as the posting in the column holding a link to the job,
+  whatever the account's language.
+
 ## [9.1.1] - 2026-11-26
 
 ### Changed
