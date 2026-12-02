@@ -79,7 +79,9 @@ class LinkedinScraper:
             by default and must stay off wherever nobody is watching, a CI job or a server.
         chrome_path (str): The Chrome binary to drive; ~ is expanded. None drives the installed Google Chrome.
         chrome_args (list[str]): Chrome command line flags, passed after the package's own, which always stay:
-            Chrome keeps the last value of a repeated flag, so one that repeats a default overrides it.
+            Chrome keeps the last value of a repeated flag, so one that repeats a default overrides it: a
+            --disable-features replaces the package's whole list. Chrome runs sandboxed except as root on
+            Linux; --no-sandbox turns the sandbox off where it cannot start.
             --user-data-dir, --headless, --user-agent, --proxy-server and --lang raise ValueError: use
             chrome_user_data_dir, headless and proxy instead; the User-Agent is masked by the package and
             the selectors match English text.

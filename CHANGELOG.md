@@ -23,7 +23,9 @@ Notable releases of `linkedin-jobs-scraper` are recorded here, in the format of
 - `run` and `scrape_job` raise `RuntimeError` when called inside a running event loop.
 - The queries of a run go one after another, each in its own browser.
 - `has_credentials` and `ensure_session` of `linkedin_jobs_scraper.login` are coroutines.
-- Chrome starts sandboxed, except as root on Linux, with WebGL, storage partitioning and a
+- Chrome starts sandboxed, except as root on Linux: in a container where the sandbox cannot start
+  (no user namespaces), pass `chrome_args=['--no-sandbox']`. 9.x always passed `--no-sandbox`.
+- Chrome starts with WebGL, storage partitioning and a
   1920x1080 screen in headless, as a person's Chrome has them. It no longer ignores certificate
   errors, and refuses downloads.
 
@@ -45,6 +47,7 @@ Notable releases of `linkedin-jobs-scraper` are recorded here, in the format of
 | `--chrome-executable-path`, `--chrome-binary-location` | `--chrome-path` |
 | `sign_in(executable_path=..., binary_location=...)` | `sign_in(chrome_path=...)` |
 | `max_workers` | none: the queries run one after another |
+| `--no-sandbox` always passed | sandboxed except as root on Linux; `chrome_args=['--no-sandbox']` to turn it off |
 
 ## [9.1.1] - 2026-11-26
 

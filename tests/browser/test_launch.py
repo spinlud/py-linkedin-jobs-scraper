@@ -192,3 +192,14 @@ def test_webgl_is_there_on_a_machine_with_a_gpu(linkedin: FakeLinkedin) -> None:
     )
 
     assert renderer is not None
+
+
+def test_the_sandbox_can_be_turned_off_with_chrome_args(
+    linkedin: FakeLinkedin, launches: list[Launch]
+) -> None:
+    options = BrowserOptions.create(chrome_args=['--no-sandbox'])
+
+    signals = asyncio.run(_read(options, SIGNALS))
+
+    _assert_masked(signals, linkedin)
+    assert launches[-1].requested_arguments[-1] == '--no-sandbox'

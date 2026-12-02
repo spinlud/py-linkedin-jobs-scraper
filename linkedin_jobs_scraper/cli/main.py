@@ -7,7 +7,7 @@ import os
 import sys
 
 from ..config import Config
-from ..exceptions import InvalidCookieException
+from ..exceptions import InvalidCookieException, ProxyAuthenticationError
 from ..linkedin_scraper import LinkedinScraper
 from ..login import LOGIN_TIMEOUT, print_credentials, sign_in
 from ..utils.browser import parse_proxy
@@ -93,6 +93,10 @@ def _run_login(config: CliConfig) -> int:
         message = str(error)
         reason = message.splitlines()[0] if message else repr(error)
         print(f'error: {reason}', file=sys.stderr, flush=True)
+        return 1
+    except ProxyAuthenticationError as error:
+        # Its message names no credentials
+        print(f'error: {error}', file=sys.stderr, flush=True)
         return 1
     except KeyboardInterrupt:
         print(file=sys.stderr)

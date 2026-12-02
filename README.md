@@ -284,8 +284,9 @@ scraper.run(queries)  # The queries run one after another, each in its own brows
 
 `chrome_args` adds flags to the ones the package launches Chrome with, which always stay. Chrome
 keeps the last value of a repeated flag, so a flag that repeats one of the package's overrides it:
-repeating `--window-size` changes the window, and repeating `--disable-blink-features` or
-`--disable-features` can undo what keeps the browser from looking automated. Five flags raise
+repeating `--window-size` changes the window, and a `--disable-features=...` replaces the package's
+whole list of disabled features, storage partitioning and request interception settings included;
+repeating `--disable-blink-features` can undo what keeps the browser from looking automated. Five flags raise
 `ValueError`, each set another way: `--user-data-dir` (use `chrome_user_data_dir`), `--headless`
 (use `headless`), `--user-agent` (the package masks the headless one), `--proxy-server` (use
 `proxy`) and `--lang` (the selectors match English text).
@@ -293,6 +294,9 @@ repeating `--window-size` changes the window, and repeating `--disable-blink-fea
 ```python
 scraper = LinkedinScraper(chrome_args=['--no-sandbox'])  # a container where Chrome's sandbox cannot start
 ```
+
+Chrome runs sandboxed, except as root on Linux, where it refuses to. Where the sandbox cannot start,
+such as a container without user namespaces, `--no-sandbox` turns it off.
 
 #### Async
 
