@@ -452,3 +452,17 @@ def test_a_run_ending_on_an_error_page_still_reports_the_issued_session(run: Run
     outcome = run(browser, li_rm='rm', bcookie='b')
 
     assert outcome.refreshed == ['issued']
+
+
+def test_a_throttled_feed_does_not_end_the_run_as_a_refused_session(run: Run) -> None:
+    class ThrottledFeed(LinkedinBrowser):
+        def navigate(self, url: str) -> None:
+            super().navigate(url)
+            self.is_error_page = url == FEED_URL
+
+    browser = ThrottledFeed(remembered=('rm', 'b'), issued=('issued',))
+    outcome = run(browser, li_rm='rm', bcookie='b')
+
+    assert outcome.error is None
+    assert outcome.invalid_sessions == 0
+    assert browser.searches == 0

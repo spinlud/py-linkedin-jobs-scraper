@@ -38,6 +38,17 @@ Notable releases of `linkedin-jobs-scraper` are recorded here, in the format of
 - `ChromedriverResolutionException`.
 - `LinkedinScraper.emit`: events reach callbacks registered with `on`.
 
+### Fixed
+
+- A search with a `limit` stops paginating when LinkedIn repeats its last page of results, or at
+  1000 results, instead of opening page after page of jobs it has already seen.
+- A throttled or failed load while LinkedIn issues a session from the remember me cookie skips the
+  location instead of ending the run with `INVALID_SESSION`.
+- A job list that cannot be read for a moment keeps the ids already read, and one never read
+  is reported as unreadable instead of as no jobs found.
+- A location control that paints after the cards, or cookies that cannot be read, are no longer
+  taken for a wrong location or a lost session.
+
 ### Migrating from 9.x
 
 | 9.x | Now |

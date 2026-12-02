@@ -4,7 +4,8 @@ closes on its way out."""
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Callable, Sequence
+import gc
+from collections.abc import AsyncIterator, Callable, Iterator, Sequence
 from contextlib import asynccontextmanager
 from itertools import count
 from pathlib import Path
@@ -288,9 +289,14 @@ def _swallowed_interrupts(
 
 
 @pytest.fixture(autouse=True)
-def _no_waiting(monkeypatch: pytest.MonkeyPatch) -> None:
+def _no_waiting(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     install_fake_clock(monkeypatch)
     monkeypatch.setattr(authenticated_strategy, 'SINGLE_JOB_PANEL_TIMEOUT', 0.2)
+    yield
+    # On Python 3.10 asyncio.run leaves the task an interrupt escaped from with its exception
+    # unretrieved, and asyncio logs it whenever that task is collected. Collecting here keeps
+    # the log inside these tests instead of in whichever test runs next.
+    gc.collect()
 
 
 @pytest.mark.parametrize(
