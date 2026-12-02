@@ -108,11 +108,12 @@ def create_profile_dir(profile: Path) -> list[Path]:
     Create the profile directory and any missing parent, each owner only
 
     Directories that already exist keep the permissions they have. A failure part way
-    through removes whatever this call had already created.
+    through removes whatever this call had already created, each only while it is empty.
 
-    :param profile: Path
+    :param profile: Path resolved first, so a `..` in it names the directory it leads to
     :return: list[Path] the directories this call created, outermost first
     """
+    profile = profile.resolve()
     missing = [directory for directory in (profile, *profile.parents) if not directory.exists()]
     created: list[Path] = []
     try:
@@ -122,7 +123,12 @@ def create_profile_dir(profile: Path) -> list[Path]:
             # mkdir's mode is filtered by the umask, so the permissions are set explicitly
             directory.chmod(PROFILE_DIR_MODE)
     except BaseException:
-        remove_created_profile_dirs(created)
+        # The profile itself was never created, so nothing here is Chrome's
+        for directory in reversed(created):
+            try:
+                directory.rmdir()
+            except OSError:
+                break
         raise
     return created
 
