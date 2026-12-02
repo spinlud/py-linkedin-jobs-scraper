@@ -27,13 +27,14 @@ from .utils.browser_errors import BROWSER_ERRORS
 from .utils.constants import HOME_URL
 from .utils.event_loop import require_no_running_loop
 from .utils.logger import info, warn
-from .utils.page_script import Deadline, PageAnswerError, run_script
+from .utils.page_script import Deadline, run_script
 from .utils.session import (
     BROWSER_ID_COOKIE_NAME,
     REMEMBER_COOKIE_NAME,
     SIGN_IN_PATHS,
     get_cookie,
     get_session_cookie,
+    read_cookie,
 )
 from .utils.session_source import (
     create_profile_dir,
@@ -119,9 +120,9 @@ async def _read_optional_cookie(page: Page, name: str) -> str | None:
     """
 
     try:
-        return await get_cookie(page, name)
-    except PageAnswerError as e:
-        warn(f'Failed to read the {name} cookie', e)
+        return await read_cookie(page, name)
+    except BROWSER_ERRORS as e:
+        warn(f'Failed to read the {name} cookie', type(e).__name__)
         return None
 
 

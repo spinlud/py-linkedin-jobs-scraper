@@ -43,6 +43,9 @@ Notable releases of `linkedin-jobs-scraper` are recorded here, in the format of
 
 ### Fixed
 
+- A cookie the browser refuses to set or read is logged by its name and the error's type only,
+  never with the browser's message, which can quote the cookie. A remember-me cookie `lijs login`
+  cannot read is reported as a warning instead of silently taken for absent.
 - Every job ended in "Timeout on loading job details": LinkedIn no longer keys the "About the
   job" section by the job id. It is found as the posting in the column holding a link to the job,
   whatever the account's language.
