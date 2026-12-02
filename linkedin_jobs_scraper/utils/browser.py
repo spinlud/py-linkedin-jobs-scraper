@@ -268,7 +268,11 @@ async def resolve_masked_user_agent(
             # navigator.userAgent is readable on the blank page a browser starts on
             user_agent = await run_script(page, '() => navigator.userAgent')
         finally:
-            await browser.close()
+            # A failure to close must not replace the one on its way out, an interrupt above all
+            try:
+                await browser.close()
+            except Error as e:
+                debug('Failed to close the User-Agent probe', _first_line(e))
     except (Error, asyncio.TimeoutError) as e:
         # Left unresolved on purpose, so a later launch tries again: a browser that cannot
         # start at all fails the run anyway, and caching one transient failure would drop the
@@ -346,6 +350,16 @@ def launch_options(
     return launch
 
 
+def _first_line(e: Error) -> str:
+    """
+    The first line of a browser error, which can have no message at all
+    :param e: Error
+    :return: str
+    """
+
+    return e.message.splitlines()[0] if e.message else type(e).__name__
+
+
 async def _close(context: BrowserContext) -> None:
     """
     Close the browser; a failure is logged, as the driver stopping right after ends the browser
@@ -357,7 +371,7 @@ async def _close(context: BrowserContext) -> None:
     try:
         await context.close()
     except Error as e:
-        debug('Failed to close the browser', e.message.splitlines()[0])
+        debug('Failed to close the browser', _first_line(e))
 
 
 @asynccontextmanager
