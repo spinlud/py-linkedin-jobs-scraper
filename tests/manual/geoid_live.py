@@ -1,22 +1,19 @@
 """Live smoke test of a geoId-pinned search against real LinkedIn.
 
-Uses a pre-authenticated Chrome profile so no credential env vars are needed.
-Ensure no other Chrome instance holds the profile before running.
+Uses the pre-authenticated Chrome profile in LI_CHROME_USER_DATA_DIR, so no credential env vars
+are needed. Ensure no other Chrome instance holds the profile before running.
 
-    PATH="/usr/bin:/bin" PYTHONPATH=. \
-        python tests/manual/geoid_live.py
-
-PATH="/usr/bin:/bin" hides any stray chromedriver so Selenium Manager fetches a
-match for the local Chrome.
+    PYTHONPATH=. LI_CHROME_USER_DATA_DIR=<profile> python tests/manual/geoid_live.py
 """
 
+import os
 import sys
 
 from linkedin_jobs_scraper import LinkedinScraper
 from linkedin_jobs_scraper.events import EventData, Events
 from linkedin_jobs_scraper.query import Location, Query, QueryOptions
 
-USER_DATA_DIR = '/Users/ludovicofabbri/.linkedin-jobs-scraper'
+USER_DATA_DIR = os.environ['LI_CHROME_USER_DATA_DIR']
 GEO_ID = '103644278'
 LABEL = 'United States'
 LIMIT = 5
