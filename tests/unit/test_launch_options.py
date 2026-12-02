@@ -126,6 +126,27 @@ def test_five_flags_are_refused_naming_what_to_use_instead(arg: str, instead: st
     assert arg.split('=', maxsplit=1)[0] in str(raised.value)
 
 
+@pytest.mark.parametrize(
+    'arg', ['-user-agent=Mozilla/5.0', '--User-Agent=Mozilla/5.0', '-headless', '--HEADLESS=new']
+)
+def test_a_refused_flag_is_refused_however_chrome_would_still_read_it(arg: str) -> None:
+    with pytest.raises(ValueError, match='chrome_args'):
+        BrowserOptions.create(chrome_args=[arg])
+
+
+@pytest.mark.parametrize(
+    'arg',
+    [
+        '--enable-automation',
+        '--disable-blink-features=Foo',
+        '--password-store=gnome-libsecret',
+    ],
+)
+def test_a_flag_that_would_undo_the_masking_or_the_keychain_is_refused(arg: str) -> None:
+    with pytest.raises(ValueError, match=arg.split('=', maxsplit=1)[0]):
+        BrowserOptions.create(chrome_args=[arg])
+
+
 def test_a_flag_that_only_starts_like_a_refused_one_is_kept() -> None:
     options = BrowserOptions.create(chrome_args=['--headless-mode-x', '--language-detection'])
 

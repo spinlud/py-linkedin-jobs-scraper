@@ -82,6 +82,10 @@ REFUSED_CHROME_ARGS = {
     '--user-agent': 'the package masks the User-Agent itself',
     '--proxy-server': 'use proxy',
     '--lang': 'the selectors match English text',
+    '--enable-automation': 'it shows the browser is automated',
+    # Chrome keeps the last value, which would drop AutomationControlled from Patchright's list
+    '--disable-blink-features': 'it would remove the one that hides navigator.webdriver',
+    '--password-store': 'the signed-in profile is read with the basic store',
 }
 
 PROXY_SCHEMES = ('http', 'https', 'socks4', 'socks5')
@@ -148,7 +152,10 @@ def _check_chrome_args(chrome_args: Sequence[str]) -> tuple[str, ...]:
         raise ValueError('Input parameter chrome_args must be a list of str')
 
     for arg in chrome_args:
-        name = arg.split('=', 1)[0]
+        # Chrome reads a switch after one dash or two, and after a slash on Windows, where it
+        # also ignores the case of its name
+        switch = arg.split('=', 1)[0].lower()
+        name = '--' + switch.lstrip('/' if sys.platform == 'win32' else '-').lstrip('-')
         if name in REFUSED_CHROME_ARGS:
             raise ValueError(
                 f'Input parameter chrome_args cannot hold {name}: {REFUSED_CHROME_ARGS[name]}'
@@ -236,7 +243,7 @@ def without_headless_token(answer: object) -> str | None:
 
 
 async def resolve_masked_user_agent(
-    playwright: Playwright, chrome_path: str | None = None
+    playwright: Playwright, chrome_path: str | None = None, chrome_args: Sequence[str] = ()
 ) -> str | None:
     """
     Learn the browser's own User-Agent and return it without the headless token
@@ -249,6 +256,7 @@ async def resolve_masked_user_agent(
 
     :param playwright: Playwright
     :param chrome_path: str | None the Chrome binary, None for the installed Chrome
+    :param chrome_args: Sequence[str] the caller's flags, which a Chrome may need to start at all
     :return: str the masked User-Agent, or None if there is nothing to mask
     """
 
@@ -259,9 +267,11 @@ async def resolve_masked_user_agent(
 
     try:
         browser = await (
-            playwright.chromium.launch(executable_path=chrome_path, headless=True)
+            playwright.chromium.launch(
+                executable_path=chrome_path, headless=True, args=list(chrome_args)
+            )
             if chrome_path
-            else playwright.chromium.launch(channel='chrome', headless=True)
+            else playwright.chromium.launch(channel='chrome', headless=True, args=list(chrome_args))
         )
         try:
             page = await browser.new_page()
@@ -383,7 +393,9 @@ async def open_browser(
     async with async_playwright() as playwright:
         options = options or BrowserOptions()
         user_agent = (
-            await resolve_masked_user_agent(playwright, options.chrome_path) if headless else None
+            await resolve_masked_user_agent(playwright, options.chrome_path, options.chrome_args)
+            if headless
+            else None
         )
 
         # Chrome locks the directory, so a profile cannot be shared by two live browsers

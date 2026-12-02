@@ -84,7 +84,9 @@ class LinkedinScraper:
             Linux; --no-sandbox turns the sandbox off where it cannot start.
             --user-data-dir, --headless, --user-agent, --proxy-server and --lang raise ValueError: use
             chrome_user_data_dir, headless and proxy instead; the User-Agent is masked by the package and
-            the selectors match English text.
+            the selectors match English text. So do --enable-automation, --disable-blink-features and
+            --password-store, which would show the browser is automated or lock the profile's cookies
+            away. A flag is refused after one dash or two and in any case.
         proxy (str): One proxy for the whole scraper, as a URL such as http://user:pass@host:8080, with the
             credentials percent-encoded. A SOCKS proxy cannot carry credentials. The credentials are never
             logged; a proxy that refuses them raises ProxyAuthenticationError.
@@ -112,6 +114,9 @@ class LinkedinScraper:
                 f'{MIN_SLOW_MO}: LinkedIn answers a run that asks for pages faster than '
                 f'that with HTTP 429, and no pacing can make up for it'
             )
+
+        if not isinstance(headless, bool):
+            raise ValueError('Input parameter headless must be of type bool')
 
         if not isinstance(adaptive_slow_mo, bool):
             raise ValueError('Input parameter adaptive_slow_mo must be of type bool')

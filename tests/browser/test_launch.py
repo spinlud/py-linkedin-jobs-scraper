@@ -15,7 +15,7 @@ import pytest
 from linkedin_jobs_scraper import LinkedinScraper
 from linkedin_jobs_scraper.events import Events
 from linkedin_jobs_scraper.exceptions import ProxyAuthenticationError
-from linkedin_jobs_scraper.utils.browser import BrowserOptions, open_browser
+from linkedin_jobs_scraper.utils.browser import DISABLE_FEATURES, BrowserOptions, open_browser
 from linkedin_jobs_scraper.utils.constants import HOME_URL
 from linkedin_jobs_scraper.utils.page_script import run_script
 from linkedin_jobs_scraper.utils.session import wait_for_linkedin
@@ -177,6 +177,21 @@ def test_storage_partitioning_is_on(linkedin: FakeLinkedin) -> None:
 
     # LinkedIn framed by another site has storage of its own, as in a person's Chrome
     assert asyncio.run(read_framed()) is None
+
+
+def test_patchright_feature_list_is_the_one_replaced(linkedin: FakeLinkedin) -> None:
+    async def read_command_line() -> object:
+        async with open_browser() as page:
+            await page.goto('chrome://version', wait_until='load')
+            return await run_script(page, "() => document.querySelector('#command_line').innerText")
+
+    command_line = asyncio.run(read_command_line())
+
+    # Patchright's own list is removed only while it matches the copy the package keeps
+    assert isinstance(command_line, str)
+    assert [arg for arg in command_line.split() if arg.startswith('--disable-features=')] == [
+        DISABLE_FEATURES
+    ]
 
 
 @pytest.mark.skipif(bool(os.environ.get('CI')), reason='a CI runner has no GPU')
