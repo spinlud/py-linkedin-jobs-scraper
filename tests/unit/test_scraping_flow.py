@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import time
 from collections.abc import Sequence
 
 import pytest
 
+from linkedin_jobs_scraper.query import Query, QueryOptions
 from linkedin_jobs_scraper.strategies import AuthenticatedStrategy, authenticated_strategy
 from linkedin_jobs_scraper.strategies.authenticated_strategy import RunProgress
 from linkedin_jobs_scraper.utils import location_picker
@@ -15,7 +17,13 @@ from linkedin_jobs_scraper.utils.browser import Error
 from linkedin_jobs_scraper.utils.location_picker import read_applied_location
 from linkedin_jobs_scraper.utils.page_script import MIN_SCRIPT_TIMEOUT
 from linkedin_jobs_scraper.utils.session import wait_for_linkedin
-from tests.unit.test_job_events import JOB_IDS, FakeContext, FakePage, install_fake_clock
+from tests.unit.test_job_events import (
+    JOB_IDS,
+    FakeContext,
+    FakePage,
+    _scraper,
+    install_fake_clock,
+)
 from tests.unit.test_page_script import BlockedPage
 
 
@@ -106,3 +114,69 @@ def test_a_cookie_jar_that_cannot_be_read_says_nothing_about_the_session() -> No
     lost = asyncio.run(AuthenticatedStrategy._is_session_lost(page))  # type: ignore[arg-type]  # a fake page
 
     assert lost is False
+
+
+class UnreadableListPage(FakePage):
+    """A results page whose job list fails every read."""
+
+    def answer(self, script: str, arg: object) -> object:
+        if script == authenticated_strategy.GET_JOB_IDS_SCRIPT:
+            raise Error('Execution context was destroyed')
+        return super().answer(script, arg)
+
+
+def test_a_list_never_read_is_not_taken_for_an_empty_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    install_fake_clock(monkeypatch)
+
+    job_ids = asyncio.run(
+        AuthenticatedStrategy._wait_for_stable_job_ids(UnreadableListPage(), timeout=2)  # type: ignore[arg-type]  # a fake page
+    )
+
+    assert job_ids is None
+
+
+def test_a_search_whose_list_cannot_be_read_says_so(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    scraper = _scraper(monkeypatch, UnreadableListPage())
+
+    with caplog.at_level(logging.DEBUG):
+        scraper.run(Query(query='engineer', options=QueryOptions(locations=['103350119'], limit=2)))
+
+    assert 'The job list could not be read' in caplog.text
+    assert 'No jobs found' not in caplog.text
+
+
+class NoLocationNamedPage(FakePage):
+    """A results page whose location control names no location."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.label_reads = 0
+
+    def answer(self, script: str, arg: object) -> object:
+        if script == location_picker.READ_CONTROL_LABEL_SCRIPT:
+            self.label_reads += 1
+            return None
+        return super().answer(script, arg)
+
+
+def test_the_applied_location_is_not_waited_for_when_none_is_expected(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    install_fake_clock(monkeypatch)
+    page = NoLocationNamedPage()
+    scraper = _scraper(monkeypatch, page)
+    strategy = AuthenticatedStrategy(scraper, scraper._emit)
+
+    async def opened(*_args: object) -> bool:
+        return True
+
+    monkeypatch.setattr(AuthenticatedStrategy, '_open_results', opened)
+
+    applied = asyncio.run(strategy._open_at_location(page, '[tag]', 'url', False, ''))  # type: ignore[arg-type]  # a fake page
+
+    assert applied == ''
+    assert page.label_reads == 1

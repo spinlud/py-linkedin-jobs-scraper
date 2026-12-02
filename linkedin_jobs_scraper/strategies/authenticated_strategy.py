@@ -22,6 +22,7 @@ from ..utils.job_record import (
     parse_results_total,
 )
 from ..utils.location_picker import (
+    APPLIED_LOCATION_TIMEOUT,
     LOCATION_CACHE,
     LocationPickerError,
     PickedLocation,
@@ -1088,7 +1089,7 @@ class AuthenticatedStrategy:
         page: Page,
         timeout: float = LIST_SETTLE_TIMEOUT,
         quiet_period: float = LIST_SETTLE_QUIET_PERIOD,
-    ) -> list[str]:
+    ) -> list[str] | None:
         """
         Return the ids of the job cards once their set has stopped changing
 
@@ -1100,11 +1101,11 @@ class AuthenticatedStrategy:
         :param page: Page
         :param timeout: float
         :param quiet_period: float how long the set has to hold still to count as settled
-        :return: list
+        :return: list, or None when no read succeeded before the timeout
         """
 
         deadline = Deadline(timeout)
-        job_ids: list[str] = []
+        job_ids: list[str] | None = None
         changed_at = monotonic()
 
         while not deadline.is_past():
@@ -1116,7 +1117,7 @@ class AuthenticatedStrategy:
                 continue
 
             if current and current == job_ids:
-                if monotonic() - changed_at >= quiet_period and len(job_ids) >= PAGINATION_SIZE:
+                if monotonic() - changed_at >= quiet_period and len(current) >= PAGINATION_SIZE:
                     return job_ids
             else:
                 changed_at = monotonic()
@@ -1124,9 +1125,42 @@ class AuthenticatedStrategy:
 
             await asyncio.sleep(POLL_INTERVAL)
 
-        # A short list here is the last page of results, and an empty one a page holding
-        # none: both are the caller's to report
+        # A short list here is the last page of results, an empty one a page holding none,
+        # and None a list that could not be read: all are the caller's to report
         return job_ids
+
+    @staticmethod
+    async def _read_job_ids(page: Page, tag: str) -> list[str] | None:
+        """
+        Read the job ids of the page on screen, reporting a list that could not be read
+        :param page: Page
+        :param tag: str
+        :return: list, or None when the list could not be read
+        """
+
+        job_ids = await AuthenticatedStrategy._wait_for_stable_job_ids(page)
+
+        if job_ids is None:
+            warn(tag, 'The job list could not be read, skip')
+            debug(tag, await AuthenticatedStrategy._describe_page(page))
+
+        return job_ids
+
+    @staticmethod
+    def _ends_results(tag: str, progress: RunProgress, job_ids: list[str]) -> bool:
+        """
+        Whether the page holds no job not already seen, which ends the results
+        :param tag: str
+        :param progress: RunProgress
+        :param job_ids: list
+        :return: bool
+        """
+
+        if progress.is_exhausted(job_ids):
+            info(tag, 'No new jobs on this page, results exhausted')
+            return True
+
+        return False
 
     @staticmethod
     async def _load_job_card(
@@ -1691,7 +1725,11 @@ class AuthenticatedStrategy:
             return None
 
         # LinkedIn can apply another location than the geoId asked for
-        resolved_location = await read_applied_location(page)
+        # The control is waited for only where a location is checked; otherwise it is reported
+        # as it stands
+        resolved_location = await read_applied_location(
+            page, APPLIED_LOCATION_TIMEOUT if expected_location else 0
+        )
         if expected_location and not location_matches(expected_location, resolved_location):
             warn(
                 tag,
@@ -2032,14 +2070,13 @@ class AuthenticatedStrategy:
 
             # Jobs are addressed by the id in each card's component key, never by their
             # position among the cards, which shifts whenever LinkedIn re-renders the list
-            job_ids = await AuthenticatedStrategy._wait_for_stable_job_ids(page)
+            job_ids = await AuthenticatedStrategy._read_job_ids(page, tag)
 
             if not begin_emitted:
                 begin_emitted = True
                 await self._emit_begin(page, tag, location, resolved_location)
 
-            if progress.is_exhausted(job_ids):
-                info(tag, 'No new jobs on this page, results exhausted')
+            if job_ids is None or AuthenticatedStrategy._ends_results(tag, progress, job_ids):
                 break
 
             page_of_jobs = await self._scrape_page_of_jobs(

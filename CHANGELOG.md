@@ -33,9 +33,10 @@ Notable releases of `linkedin-jobs-scraper` are recorded here, in the format of
   1000 results, instead of opening page after page of jobs it has already seen.
 - A throttled or failed load while LinkedIn issues a session from the remember me cookie skips the
   location instead of ending the run with `INVALID_SESSION`.
-- A results page whose job list cannot be read for a moment, whose location control paints late,
-  or whose cookies cannot be read is no longer taken for no jobs, a wrong location or a lost
-  session.
+- A job list that cannot be read for a moment keeps the ids already read, and one never read
+  is reported as unreadable instead of as no jobs found.
+- A location control that paints after the cards, or cookies that cannot be read, are no longer
+  taken for a wrong location or a lost session.
 
 ## [9.1.1] - 2026-11-26
 
