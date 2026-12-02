@@ -43,6 +43,12 @@ Notable releases of `linkedin-jobs-scraper` are recorded here, in the format of
 
 ### Fixed
 
+- A session LinkedIn refused mid-run that no credential could replace now aborts the run with
+  `INVALID_SESSION` and `InvalidCookieException`, instead of skipping the location silently.
+- A feed that fails to open while a session is being reissued skips the location instead of
+  aborting the run with `InvalidCookieException`.
+- A job that times out on a session LinkedIn cleared ends the page and rebuilds the session,
+  instead of failing every job left on it.
 - A cookie the browser refuses to set or read is logged by its name and the error's type only,
   never with the browser's message, which can quote the cookie. A remember-me cookie `lijs login`
   cannot read is reported as a warning instead of silently taken for absent.

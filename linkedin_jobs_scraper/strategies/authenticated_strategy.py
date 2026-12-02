@@ -718,6 +718,7 @@ class AuthenticatedStrategy:
         :param page: Page
         :param tag: str
         :return: str the reissued session cookie, or None
+        :raises BROWSER_ERRORS: when the feed could not be opened
         """
 
         info(tag, 'Asking LinkedIn to issue a session from the remember me cookie')
@@ -725,9 +726,11 @@ class AuthenticatedStrategy:
         try:
             await navigate(page, FEED_URL)
 
-        except BROWSER_ERRORS as e:
-            warn(tag, 'Failed to open the feed while recovering the session', e)
-            return None
+        except BROWSER_ERRORS:
+            # The previous page stays on screen, and it says nothing about the credentials:
+            # the caller is the one that knows to skip rather than judge the session
+            AuthenticatedStrategy._require_open(page)
+            raise
 
         li_at = await AuthenticatedStrategy._wait_for_session(page)
 
@@ -755,6 +758,7 @@ class AuthenticatedStrategy:
         :param tag: str
         :param has_profile: bool whether a persistent profile is in use
         :return: bool
+        :raises BROWSER_ERRORS: when the feed could not be opened to have a session issued
         """
 
         has_remember_me = bool(await get_cookie(page, REMEMBER_COOKIE_NAME))
@@ -829,8 +833,13 @@ class AuthenticatedStrategy:
         :return: bool False when LinkedIn gave no answer about the credentials
         """
 
-        if await AuthenticatedStrategy._authenticate(page, tag, has_profile):
-            return True
+        try:
+            if await AuthenticatedStrategy._authenticate(page, tag, has_profile):
+                return True
+        except BROWSER_ERRORS as e:
+            warn(tag, 'Failed to open the feed, so nothing can be said about the session, skip', e)
+            debug(tag, await AuthenticatedStrategy._describe_page(page))
+            return False
 
         if not await is_on_linkedin(page):
             warn(tag, 'The page did not load, so nothing can be said about the session, skip')
@@ -968,10 +977,10 @@ class AuthenticatedStrategy:
         consulted first. So the jar is emptied of its session and the credentials get one
         chance to produce another.
 
-        This is the whole session recovery ladder, so it is the only place that can say a
-        session could not be rebuilt part way through a run: `INVALID_SESSION` is emitted
-        here, next to the exception that aborts the run. `_require_session` does the same
-        for a run that never had a session to begin with.
+        This is the whole session recovery ladder: once the refused session is deleted,
+        `_require_session` gets the credentials, and when none produces a session it emits
+        `INVALID_SESSION` and aborts the run, as it does for a run that never had one. A
+        session that comes out of them but is refused again ends the same way here.
 
         :param page: Page
         :param tag: str
@@ -1021,7 +1030,7 @@ class AuthenticatedStrategy:
             debug(tag, await AuthenticatedStrategy._describe_page(page))
             return False
 
-        if not await AuthenticatedStrategy._authenticate(page, tag, has_profile):
+        if not await self._require_session(page, tag, has_profile):
             return False
 
         if await self._open_and_wait(
@@ -1875,7 +1884,7 @@ class AuthenticatedStrategy:
                 error(tag, load_card_result['error'], exc_info=False)
                 info(tag, 'Failed to process')
                 metrics.failed += 1
-                return False
+                return await AuthenticatedStrategy._is_session_lost(page)
 
             card = await run_script(
                 page, READ_JOB_CARD_SCRIPT, [get_job_card_selector(job_id), job_id]
@@ -1910,7 +1919,7 @@ class AuthenticatedStrategy:
                 error(tag, 'Timeout on loading job details', exc_info=False)
                 info(tag, 'Failed to process')
                 metrics.failed += 1
-                return False
+                return await AuthenticatedStrategy._is_session_lost(page)
 
             details = parse_job_details(raw_details, datetime.now())
             data = job.event_data(
