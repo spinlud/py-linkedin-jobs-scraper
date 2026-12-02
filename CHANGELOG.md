@@ -40,6 +40,8 @@ Notable releases of `linkedin-jobs-scraper` are recorded here, in the format of
 
 ### Fixed
 
+- A page that navigates off LinkedIn while the session is checked is no longer taken for a lost
+  session, which made the run authenticate again.
 - A search with a `limit` stops paginating when LinkedIn repeats its last page of results, or at
   1000 results, instead of opening page after page of jobs it has already seen.
 - A throttled or failed load while LinkedIn issues a session from the remember me cookie skips the

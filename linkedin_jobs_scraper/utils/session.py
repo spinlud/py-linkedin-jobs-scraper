@@ -2,6 +2,7 @@
 
 import asyncio
 from time import time
+from urllib.parse import urlsplit
 
 from .browser import Page
 from .browser_errors import BROWSER_ERRORS
@@ -44,11 +45,31 @@ DOMAIN_WAIT_TIMEOUT = 10
 POLL_INTERVAL = 0.1
 
 
+def is_linkedin_host(hostname: str | None) -> bool:
+    """
+    Return True if hostname is linkedin.com or one of its subdomains
+    :param hostname: str | None
+    :return: bool
+    """
+
+    return hostname == 'linkedin.com' or (hostname or '').endswith('.linkedin.com')
+
+
+def is_linkedin_url(url: str) -> bool:
+    """
+    Return True if url is served by LinkedIn
+    :param url: str
+    :return: bool
+    """
+
+    return is_linkedin_host(urlsplit(url).hostname)
+
+
 async def is_on_linkedin(page: Page, timeout: float = SCRIPT_TIMEOUT) -> bool:
     """
     Return True if the browser is showing a document served by LinkedIn
 
-    Everything below reads or writes the cookies of the document on screen. On an error page -
+    Everything below reads the cookies the browser sends the url on screen. On an error page -
     a network failure, or the HTTP 429 LinkedIn answers a fast run with - there are none,
     whatever the browser holds. So no conclusion about a session may be drawn without asking
     this first.
@@ -63,7 +84,7 @@ async def is_on_linkedin(page: Page, timeout: float = SCRIPT_TIMEOUT) -> bool:
     except BROWSER_ERRORS:
         return False
 
-    return as_str(hostname or '', 'hostname').endswith('linkedin.com')
+    return is_linkedin_host(as_str(hostname or '', 'hostname'))
 
 
 async def wait_for_linkedin(page: Page, timeout: float = DOMAIN_WAIT_TIMEOUT) -> bool:

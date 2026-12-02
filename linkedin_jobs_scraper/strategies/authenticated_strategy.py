@@ -51,6 +51,7 @@ from ..utils.session import (
     delete_session_cookie,
     get_cookie,
     get_session_cookie,
+    is_linkedin_url,
     is_on_linkedin,
     read_cookie,
     set_remember_me_cookies,
@@ -386,13 +387,19 @@ class AuthenticatedStrategy:
         Answering a 429 by authenticating again would spend a working credential on a moment
         of load shedding.
 
+        The browser holds its cookies for every site, so the jar is read for the url on screen,
+        which has to be LinkedIn's as well: a navigation can commit between the two reads.
+        Nothing is awaited between checking page.url and read_cookie reading it.
+
         :param page: Page
         :return: bool
         """
 
         try:
             return (
-                await is_on_linkedin(page) and await read_cookie(page, SESSION_COOKIE_NAME) is None
+                await is_on_linkedin(page)
+                and is_linkedin_url(page.url)
+                and await read_cookie(page, SESSION_COOKIE_NAME) is None
             )
         except (PageAnswerError, *BROWSER_ERRORS) as e:
             # An answer that cannot be read says nothing about the session
