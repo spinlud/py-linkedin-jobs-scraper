@@ -25,7 +25,7 @@ from linkedin_jobs_scraper.exceptions import InvalidCookieException
 from linkedin_jobs_scraper.linkedin_scraper import LinkedinScraper
 from linkedin_jobs_scraper.query import Query
 from linkedin_jobs_scraper.utils import session_source as session_source_module
-from linkedin_jobs_scraper.utils.page_script import PageAnswerError
+from linkedin_jobs_scraper.utils.browser import Error
 from linkedin_jobs_scraper.utils.session_source import (
     SessionSourceKind,
     create_profile_dir,
@@ -576,10 +576,10 @@ def test_sign_in_success_keeps_the_profile(
     browser = _fake_login_browser(monkeypatch)
     monkeypatch.setattr(login_module, 'wait_for_session', _wait_returning('session-value'))
 
-    async def _get_cookie(_page: object, name: str) -> str:
+    async def _read_cookie(_page: object, name: str) -> str:
         return f'{name}-value'
 
-    monkeypatch.setattr(login_module, 'get_cookie', _get_cookie)
+    monkeypatch.setattr(login_module, 'read_cookie', _read_cookie)
 
     credentials = login_module.sign_in()
 
@@ -773,10 +773,41 @@ def test_sign_in_keeps_the_session_when_an_optional_cookie_is_unreadable(
     _fake_login_browser(monkeypatch)
     monkeypatch.setattr(login_module, 'wait_for_session', _wait_returning('session'))
 
-    async def _get_cookie(_page: object, _name: str) -> str | None:
-        raise PageAnswerError('unreadable')
+    async def _read_cookie(_page: object, _name: str) -> str | None:
+        raise Error('unreadable')
 
-    monkeypatch.setattr(login_module, 'get_cookie', _get_cookie)
+    monkeypatch.setattr(login_module, 'read_cookie', _read_cookie)
 
     assert login_module.sign_in() == {'li_at': 'session', 'li_rm': None, 'bcookie': None}
     assert default_profile.exists()
+
+
+def test_create_profile_dir_failure_keeps_what_others_put_in_a_parent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    parent = tmp_path / 'lijs'
+    profile = parent / 'chrome-profile'
+    mkdir = Path.mkdir
+
+    def _mkdir(self: Path, mode: int = 0o777) -> None:
+        if self == profile:
+            # Something else writes into the parent this call has just created
+            (parent / 'other').write_text('kept')
+            raise PermissionError(str(self))
+        mkdir(self, mode)
+
+    monkeypatch.setattr(Path, 'mkdir', _mkdir)
+
+    with pytest.raises(PermissionError):
+        create_profile_dir(profile)
+
+    assert (parent / 'other').read_text() == 'kept'
+
+
+def test_create_profile_dir_resolves_dot_dot(tmp_path: Path) -> None:
+    profile = tmp_path / 'missing' / '..' / 'profile'
+
+    created = create_profile_dir(profile)
+
+    assert created == [(tmp_path / 'profile').resolve()]
+    assert not (tmp_path / 'missing').exists()

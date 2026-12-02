@@ -169,7 +169,8 @@ async def set_cookie(
         )
         return True
     except BROWSER_ERRORS as e:
-        warn(f'Failed to set the {name} cookie', e)
+        # The browser's message may quote the cookie it refused, so only its kind is logged
+        warn(f'Failed to set the {name} cookie', type(e).__name__)
         return False
 
 
