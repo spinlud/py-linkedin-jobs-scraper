@@ -43,6 +43,9 @@ Notable releases of `linkedin-jobs-scraper` are recorded here, in the format of
 
 ### Fixed
 
+- Every job ended in "Timeout on loading job details": LinkedIn no longer keys the "About the
+  job" section by the job id. It is found as the posting in the column holding a link to the job,
+  whatever the account's language.
 - A page that navigates off LinkedIn while the session is checked is no longer taken for a lost
   session, which made the run authenticate again.
 - A search with a `limit` stops paginating when LinkedIn repeats its last page of results, or at
