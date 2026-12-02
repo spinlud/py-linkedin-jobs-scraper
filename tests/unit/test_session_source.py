@@ -780,3 +780,34 @@ def test_sign_in_keeps_the_session_when_an_optional_cookie_is_unreadable(
 
     assert login_module.sign_in() == {'li_at': 'session', 'li_rm': None, 'bcookie': None}
     assert default_profile.exists()
+
+
+def test_create_profile_dir_failure_keeps_what_others_put_in_a_parent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    parent = tmp_path / 'lijs'
+    profile = parent / 'chrome-profile'
+    mkdir = Path.mkdir
+
+    def _mkdir(self: Path, mode: int = 0o777) -> None:
+        if self == profile:
+            # Something else writes into the parent this call has just created
+            (parent / 'other').write_text('kept')
+            raise PermissionError(str(self))
+        mkdir(self, mode)
+
+    monkeypatch.setattr(Path, 'mkdir', _mkdir)
+
+    with pytest.raises(PermissionError):
+        create_profile_dir(profile)
+
+    assert (parent / 'other').read_text() == 'kept'
+
+
+def test_create_profile_dir_resolves_dot_dot(tmp_path: Path) -> None:
+    profile = tmp_path / 'missing' / '..' / 'profile'
+
+    created = create_profile_dir(profile)
+
+    assert created == [(tmp_path / 'profile').resolve()]
+    assert not (tmp_path / 'missing').exists()
