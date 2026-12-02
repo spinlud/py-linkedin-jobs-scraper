@@ -86,7 +86,7 @@ def job_details(job_id: str) -> str:
         <div data-testid="lazy-column">
             {_image(job['company_img'])}{_paragraphs(job['top_texts'])}{anchors}
             {_buttons(job['button_labels'])}
-            <div componentkey="JobDetails_AboutTheJob_{job_id}">
+            <div componentkey="934fb97d-ca4a-4f88-9665-aaf07fc70913">
                 <h2>About the job</h2>
                 <div data-testid="expandable-text-box">{posting}<button>… more</button></div>
             </div>
@@ -100,8 +100,7 @@ def job_details(job_id: str) -> str:
 # The components of a job arrive empty. The posting fills in first, the company later.
 STREAM_DETAILS = """
     function streamDetails(root) {
-        ['AboutTheJob', 'AboutTheCompany'].forEach((key, index) => {
-            const component = root.querySelector(`[componentkey^="JobDetails_${key}_"]`);
+        root.querySelectorAll('[data-testid="lazy-column"] > [componentkey]').forEach((component, index) => {
             const contents = [...component.childNodes];
             component.replaceChildren();
             setTimeout(() => component.append(...contents), 150 * (index + 1));

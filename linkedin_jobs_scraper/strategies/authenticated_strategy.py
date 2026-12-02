@@ -184,19 +184,60 @@ READ_JOB_CARD_SCRIPT = r"""([selector, jobId]) => {
     };
 }"""
 
-# Collects the raw pieces of a job's detail components for `parse_job_details`, on the search
-# panel and on the single job page alike. Everything is scoped by the job's own id: the
-# id-keyed "About the job" and "About the company" components, and the top card, which is
-# what precedes "About the job" in its column. Returns null until "About the job" is there.
-READ_JOB_DETAILS_SCRIPT = r"""(jobId) => {
-    const about = document.querySelector(`[componentkey="JobDetails_AboutTheJob_${jobId}"]`);
+# Finds a job's "About the job" section, or null while it is not on the page. The section has
+# no stable key of its own, so it is found by its heading, the label LinkedIn shows (the browser
+# runs in English), and tied to the job by the link to the job's own page in the same column.
+# On the single job page that page is the one on screen, and the column may hold no such link.
+FIND_ABOUT_THE_JOB = r"""
+    const findAboutTheJob = jobId => {
+        const path = `/jobs/view/${jobId}/`;
+        const onJobPage = location.pathname.startsWith(path);
 
-    if (!about) {
+        for (const heading of document.querySelectorAll('h2')) {
+            if ((heading.innerText || '').trim() !== 'About the job') {
+                continue;
+            }
+
+            const column = heading.closest('[data-testid="lazy-column"]') || document.body;
+            const linked = Array.from(column.querySelectorAll('a[href]'))
+                .some(a => new URL(a.href, location.href).pathname.startsWith(path));
+
+            if (!onJobPage && !linked) {
+                continue;
+            }
+
+            // The section is the heading's nearest container that also holds the posting
+            let section = heading.parentElement;
+            while (section && section !== column
+                && !section.querySelector('[data-testid="expandable-text-box"]')) {
+                section = section.parentElement;
+            }
+
+            if (section && section !== column) {
+                return {section, column};
+            }
+        }
+
+        return null;
+    };
+"""
+
+# Collects the raw pieces of a job's detail components for `parse_job_details`, on the search
+# panel and on the single job page alike: the "About the job" section, the id-keyed "About the
+# company" component, and the top card, which is what precedes "About the job" in its column.
+# Returns null until "About the job" is there.
+READ_JOB_DETAILS_SCRIPT = (
+    r"""(jobId) => {"""
+    + FIND_ABOUT_THE_JOB
+    + r"""
+    const found = findAboutTheJob(jobId);
+
+    if (!found) {
         return null;
     }
 
+    const {section: about, column} = found;
     const company = document.querySelector(`[componentkey="JobDetails_AboutTheCompany_${jobId}"]`);
-    const column = about.closest('[data-testid="lazy-column"]') || document.body;
     const above = selector => Array.from(column.querySelectorAll(selector))
         .filter(e => about.compareDocumentPosition(e) & Node.DOCUMENT_POSITION_PRECEDING);
     const img = above('img')[0];
@@ -223,6 +264,7 @@ READ_JOB_DETAILS_SCRIPT = r"""(jobId) => {
             : [],
     };
 }"""
+)
 
 # The single job page's own answer for an id that does not exist or a posting that was taken
 # down: "Unable to load the page / Job id provided may not be valid or the job posting has been
@@ -231,14 +273,18 @@ JOB_NOT_FOUND_TEXT = 'Job id provided may not be valid or the job posting has be
 
 # Returns 'details' once the job's detail components are on the page, 'not-found' when the
 # page says the job does not exist, null while neither
-SINGLE_JOB_STATE_SCRIPT = r"""([jobId, notFoundText]) => {
-    if (document.querySelector(`[componentkey="JobDetails_AboutTheJob_${jobId}"]`)) {
+SINGLE_JOB_STATE_SCRIPT = (
+    r"""([jobId, notFoundText]) => {"""
+    + FIND_ABOUT_THE_JOB
+    + r"""
+    if (findAboutTheJob(jobId)) {
         return 'details';
     }
 
     const main = document.querySelector('main') || document.body;
     return main && (main.innerText || '').includes(notFoundText) ? 'not-found' : null;
 }"""
+)
 
 # What SINGLE_JOB_STATE_SCRIPT reports once the single job page has settled
 SingleJobState = Literal['details', 'not-found']
