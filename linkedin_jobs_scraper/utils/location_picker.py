@@ -186,7 +186,8 @@ async def pick_location(page: Page, name: str) -> PickedLocation | None:
     :param page: Page
     :param name: str
     :return: PickedLocation, or None when LinkedIn suggests nothing for the name
-    :raises LocationPickerError: when the picker could not be opened or typed into
+    :raises LocationPickerError: when the picker could not be opened or typed into, or its
+        suggestions could never be read
     """
 
     if not await _wait_for(page, LocationSelectors.control, CONTROL_TIMEOUT):
@@ -206,6 +207,8 @@ async def pick_location(page: Page, name: str) -> PickedLocation | None:
     await page.keyboard.press('Backspace')
     await page.keyboard.type(name)
 
+    # Only a list that was read can say the name matches nothing
+    is_read = False
     deadline = Deadline(SUGGESTIONS_TIMEOUT)
     while not deadline.is_past():
         await asyncio.sleep(POLL_INTERVAL)
@@ -218,9 +221,13 @@ async def pick_location(page: Page, name: str) -> PickedLocation | None:
             )
         except BROWSER_ERRORS:
             continue
+        is_read = True
         picked = first_suggestion(read_suggestions(suggestions))
         if picked is not None:
             return picked
+
+    if not is_read:
+        raise LocationPickerError('The location suggestions could not be read')
 
     return None
 

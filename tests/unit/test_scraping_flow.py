@@ -16,7 +16,7 @@ from linkedin_jobs_scraper.utils import location_picker
 from linkedin_jobs_scraper.utils.browser import Error
 from linkedin_jobs_scraper.utils.location_picker import read_applied_location
 from linkedin_jobs_scraper.utils.page_script import MIN_SCRIPT_TIMEOUT
-from linkedin_jobs_scraper.utils.session import wait_for_linkedin
+from linkedin_jobs_scraper.utils.session import is_linkedin_host, wait_for_linkedin
 from tests.unit.test_job_events import (
     JOB_IDS,
     FakeContext,
@@ -114,6 +114,52 @@ def test_a_cookie_jar_that_cannot_be_read_says_nothing_about_the_session() -> No
     lost = asyncio.run(AuthenticatedStrategy._is_session_lost(page))  # type: ignore[arg-type]  # a fake page
 
     assert lost is False
+
+
+class UrlScopedContext(FakeContext):
+    """A jar holding the session for LinkedIn, and sending it to no other site."""
+
+    async def cookies(self, urls: str | Sequence[str] | None = None) -> list[dict[str, str]]:
+        assert isinstance(urls, str)
+        return await super().cookies() if urls.startswith('https://www.linkedin.com/') else []
+
+
+class LeavingLinkedinPage(FakePage):
+    """A LinkedIn page that navigates off LinkedIn once its hostname has been read."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.context = UrlScopedContext()
+
+    def answer(self, script: str, arg: object) -> object:
+        if 'hostname' in script:
+            self.navigate('https://third-party.test/')
+            return 'www.linkedin.com'
+        return super().answer(script, arg)
+
+
+def test_a_page_that_leaves_linkedin_while_judged_says_nothing_about_the_session() -> None:
+    lost = asyncio.run(AuthenticatedStrategy._is_session_lost(LeavingLinkedinPage()))  # type: ignore[arg-type]  # a fake page
+
+    assert lost is False
+
+
+@pytest.mark.parametrize(
+    ('hostname', 'is_linkedin'),
+    [
+        ('www.linkedin.com', True),
+        ('linkedin.com', True),
+        ('uk.linkedin.com', True),
+        ('notlinkedin.com', False),
+        ('linkedin.com.example', False),
+        ('', False),
+        (None, False),
+    ],
+)
+def test_only_linkedin_and_its_subdomains_are_linkedin(
+    hostname: str | None, is_linkedin: bool
+) -> None:
+    assert is_linkedin_host(hostname) is is_linkedin
 
 
 class UnreadableListPage(FakePage):

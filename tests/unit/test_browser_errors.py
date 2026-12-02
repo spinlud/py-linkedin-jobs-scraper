@@ -179,6 +179,20 @@ def test_a_browser_that_fails_to_close_is_no_error_event(
     assert len(delivered) == 2
 
 
+def test_a_browser_that_fails_to_close_without_a_message_is_no_error_event(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    chromium = install_playwright(monkeypatch, close_failure=lambda: Error(''))
+    errors: list[str] = []
+    scraper = LinkedinScraper(headless=False)
+    scraper.on(Events.ERROR, errors.append)
+
+    scraper.scrape_job(JOB_ID)
+
+    assert chromium.context.is_closing
+    assert errors == []
+
+
 @pytest.mark.parametrize('failure', BROWSER_FAILURES)
 def test_a_browser_that_does_not_start_leaves_the_user_agent_unmasked(
     monkeypatch: pytest.MonkeyPatch, failure: Failure

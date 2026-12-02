@@ -12,7 +12,7 @@ from ..events import EventBegin, EventMetrics, EventNotFound, Events
 from ..exceptions import CallbackException, InvalidCookieException, LocationResolutionError
 from ..query import Query
 from ..utils.browser import Page, navigate
-from ..utils.browser_errors import BROWSER_ERRORS
+from ..utils.browser_errors import BROWSER_ERRORS, BrowserClosedError
 from ..utils.constants import FEED_URL, HOME_URL, JOBS_SEARCH_RESULTS_URL, JOBS_URL
 from ..utils.job_record import (
     JobDetails,
@@ -51,6 +51,7 @@ from ..utils.session import (
     delete_session_cookie,
     get_cookie,
     get_session_cookie,
+    is_linkedin_url,
     is_on_linkedin,
     read_cookie,
     set_remember_me_cookies,
@@ -386,13 +387,19 @@ class AuthenticatedStrategy:
         Answering a 429 by authenticating again would spend a working credential on a moment
         of load shedding.
 
+        The browser holds its cookies for every site, so the jar is read for the url on screen,
+        which has to be LinkedIn's as well: a navigation can commit between the two reads.
+        Nothing is awaited between checking page.url and read_cookie reading it.
+
         :param page: Page
         :return: bool
         """
 
         try:
             return (
-                await is_on_linkedin(page) and await read_cookie(page, SESSION_COOKIE_NAME) is None
+                await is_on_linkedin(page)
+                and is_linkedin_url(page.url)
+                and await read_cookie(page, SESSION_COOKIE_NAME) is None
             )
         except (PageAnswerError, *BROWSER_ERRORS) as e:
             # An answer that cannot be read says nothing about the session
@@ -512,6 +519,18 @@ class AuthenticatedStrategy:
         except PageAnswerError as e:
             warn('Failed to read the pace LinkedIn allows', e)
             return None
+
+    @staticmethod
+    def _require_open(page: Page) -> None:
+        """
+        End the query when its page has closed, as it does when the browser exits
+        :param page: Page
+        :return: None
+        :raises BrowserClosedError: when the page has closed
+        """
+
+        if page.is_closed():
+            raise BrowserClosedError('The browser closed, the query cannot go on')
 
     @staticmethod
     async def _widen_resource_timings(page: Page) -> None:
@@ -863,6 +882,7 @@ class AuthenticatedStrategy:
             try:
                 await navigate(page, url)
             except BROWSER_ERRORS as e:
+                AuthenticatedStrategy._require_open(page)
                 warn(tag, 'Failed to open the page', e)
                 return False
 
@@ -1869,8 +1889,12 @@ class AuthenticatedStrategy:
         except CallbackException:
             # The caller's own failure, not the job's
             raise
-        # ruff: ignore[BLE001] whatever a job fails on is reported, and the next one is scraped
         except Exception as e:
+            # A browser that exited ends the query; whatever else a job fails on is reported,
+            # and the next one is scraped
+            if page.is_closed():
+                raise BrowserClosedError('The browser closed, the query cannot go on') from e
+
             # Every remaining job of this page would fail the same way, so a lost
             # session leaves the page to the pagination loop, which rebuilds it
             session_lost = await AuthenticatedStrategy._is_session_lost(page)
@@ -1962,27 +1986,27 @@ class AuthenticatedStrategy:
                 f'[{query.query}][{location}][{pagination_index * PAGINATION_SIZE + job_index + 1}]'
             )
 
+            AuthenticatedStrategy._require_open(page)
+
             await AuthenticatedStrategy._close_stray_tabs(page, job_tag)
 
-            try:
-                session_lost = await self._scrape_listed_job(
-                    page,
-                    job_tag,
-                    query,
-                    location,
-                    resolved_location,
-                    job_id,
-                    job_index,
-                    metrics,
-                    progress.processed_ids,
-                )
-            finally:
-                # Every job reports once, however it ended: a page refusing to serve its
-                # details is exactly the throttle this is here to notice, and it leaves
-                # through the failure paths rather than the successful one
-                throttled_resources = await self._observe_resources(
-                    page, job_tag, throttled_resources
-                )
+            session_lost = await self._scrape_listed_job(
+                page,
+                job_tag,
+                query,
+                location,
+                resolved_location,
+                job_id,
+                job_index,
+                metrics,
+                progress.processed_ids,
+            )
+
+            # Every job that ended reports once, failed or not: a page refusing to serve its
+            # details is exactly the throttle this is here to notice, and it leaves through
+            # the failure paths rather than the successful one. A job the caller stopped asks
+            # the page nothing more.
+            throttled_resources = await self._observe_resources(page, job_tag, throttled_resources)
 
             if session_lost:
                 break

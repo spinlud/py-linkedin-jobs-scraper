@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import importlib
 import logging
 from urllib.parse import parse_qs, urlparse
@@ -12,8 +13,10 @@ from linkedin_jobs_scraper.config import Config
 from linkedin_jobs_scraper.exceptions import LocationResolutionError
 from linkedin_jobs_scraper.linkedin_scraper import LinkedinScraper
 from linkedin_jobs_scraper.query import Query, QueryOptions
+from linkedin_jobs_scraper.utils import location_picker
+from linkedin_jobs_scraper.utils.browser import Error
 from linkedin_jobs_scraper.utils.location_picker import PickedLocation
-from tests.unit.test_job_events import FakePage, fake_browser
+from tests.unit.test_job_events import FakePage, fake_browser, install_fake_clock
 
 scraper_module = importlib.import_module('linkedin_jobs_scraper.linkedin_scraper')
 
@@ -172,3 +175,49 @@ def test_a_geo_id_sets_no_expectation(
     _, strategy = _run(monkeypatch, caplog, failure=False, location='103350119')
 
     assert strategy.expected_locations == ['']
+
+
+class PickerPage:
+    """A search page whose location picker opens and takes the typed name, and whose
+    suggestions answer `suggestions`, or fail to be read when it is an exception."""
+
+    def __init__(self, suggestions: object) -> None:
+        self.suggestions = suggestions
+        self.keyboard = self
+        self.first = self
+
+    def locator(self, _selector: str) -> PickerPage:
+        return self
+
+    async def click(self, timeout: float | None = None) -> None:
+        pass
+
+    async def press(self, _key: str) -> None:
+        pass
+
+    async def type(self, _text: str) -> None:
+        pass
+
+    async def evaluate(self, script: str, arg: object = None) -> object:
+        if script == location_picker.READ_SUGGESTIONS_SCRIPT:
+            if isinstance(self.suggestions, BaseException):
+                raise self.suggestions
+            return self.suggestions
+        return True
+
+
+def _pick(monkeypatch: pytest.MonkeyPatch, suggestions: object) -> PickedLocation | None:
+    install_fake_clock(monkeypatch)
+    page = PickerPage(suggestions)
+    return asyncio.run(location_picker.pick_location(page, LOCATION))  # type: ignore[arg-type]  # a fake page
+
+
+def test_suggestions_never_read_are_a_picker_failure_not_no_match(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with pytest.raises(location_picker.LocationPickerError, match='suggestions'):
+        _pick(monkeypatch, Error('Target page, context or browser has been closed'))
+
+
+def test_an_empty_suggestion_list_is_no_match(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert _pick(monkeypatch, []) is None
