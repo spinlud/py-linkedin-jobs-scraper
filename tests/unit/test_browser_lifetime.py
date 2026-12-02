@@ -4,6 +4,7 @@ caller."""
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Sequence
 
 import pytest
 
@@ -11,8 +12,8 @@ from linkedin_jobs_scraper.events import EventData, Events
 from linkedin_jobs_scraper.query import Query, QueryOptions
 from linkedin_jobs_scraper.utils import browser
 from linkedin_jobs_scraper.utils.browser import Error, resolve_masked_user_agent
-from linkedin_jobs_scraper.utils.job_record import RawJobDetails
-from tests.unit.test_job_events import JOB_IDS, FakePage, _scraper
+from linkedin_jobs_scraper.utils.job_record import RawJobDetails, RawJobRecord
+from tests.unit.test_job_events import JOB_IDS, FakeContext, FakePage, _scraper
 
 BROWSER_CLOSED = 'Target page, context or browser has been closed'
 
@@ -111,3 +112,46 @@ def test_ctrl_c_while_probing_the_user_agent_reaches_the_caller(
 
     with pytest.raises(KeyboardInterrupt):
         asyncio.run(resolve_masked_user_agent(InterruptedProbe(), None))  # type: ignore[arg-type]  # a fake playwright
+
+
+class CountingContext(FakeContext):
+    """Cookies whose reads after the page closed are counted."""
+
+    def __init__(self, page: FakePage) -> None:
+        super().__init__()
+        self.page = page
+        self.reads_after_closing = 0
+
+    async def cookies(self, urls: str | Sequence[str] | None = None) -> list[dict[str, str]]:
+        if self.page.closed:
+            self.reads_after_closing += 1
+        return await super().cookies(urls)
+
+
+class DyingBeforeDetailsPage(DyingPage):
+    """Chrome exits while the card of the first job is read."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.counting_context = CountingContext(self)
+        self.counting_context.tabs.append(self)
+        self.context = self.counting_context
+
+    def read_card(self, job_id: str) -> RawJobRecord:
+        self.closed = True
+        raise Error(BROWSER_CLOSED)
+
+
+def test_a_browser_that_dies_mid_job_is_one_error_event_and_no_session_judgement(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    page = DyingBeforeDetailsPage()
+    scraper = _scraper(monkeypatch, page)
+    errors: list[str] = []
+    scraper.on(Events.ERROR, errors.append)
+
+    scraper.run(Query(query='engineer', options=QueryOptions(locations=['103350119'], limit=10)))
+
+    assert len(errors) == 1
+    assert 'The browser closed' in errors[0]
+    assert page.counting_context.reads_after_closing == 0

@@ -1882,8 +1882,12 @@ class AuthenticatedStrategy:
         except CallbackException:
             # The caller's own failure, not the job's
             raise
-        # ruff: ignore[BLE001] whatever a job fails on is reported, and the next one is scraped
         except Exception as e:
+            # A browser that exited ends the query; whatever else a job fails on is reported,
+            # and the next one is scraped
+            if page.is_closed():
+                raise BrowserClosedError('The browser closed, the query cannot go on') from e
+
             # Every remaining job of this page would fail the same way, so a lost
             # session leaves the page to the pagination loop, which rebuilds it
             session_lost = await AuthenticatedStrategy._is_session_lost(page)
