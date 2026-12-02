@@ -33,7 +33,10 @@ class Launch(NamedTuple):
 
 
 def block_browsers(
-    monkeypatch: pytest.MonkeyPatch, port: int, closes_at: float | None = None
+    monkeypatch: pytest.MonkeyPatch,
+    port: int,
+    closes_at: float | None = None,
+    closed_on_time: list[Browser | BrowserContext] | None = None,
 ) -> list[Launch]:
     """
     Cut off every browser the package starts, the short one that reads the User-Agent included
@@ -41,7 +44,7 @@ def block_browsers(
     The block is added to the arguments the package passes, on their way to Chrome. A browser
     still open at closes_at, a time.monotonic() value, is closed on the loop that runs it: a
     search that no longer finds its jobs goes on from page to page, and without a browser it
-    ends.
+    ends. Each browser closed that way is added to closed_on_time.
     """
     launches: list[Launch] = []
     launch = BrowserType.launch
@@ -52,9 +55,13 @@ def block_browsers(
         if closes_at is None:
             return
         loop = asyncio.get_running_loop()
-        loop.call_later(
-            closes_at - time.monotonic(), lambda: closing.append(loop.create_task(browser.close()))
-        )
+
+        def close() -> None:
+            if closed_on_time is not None:
+                closed_on_time.append(browser)
+            closing.append(loop.create_task(browser.close()))
+
+        loop.call_later(closes_at - time.monotonic(), close)
 
     def recorded(browser: Browser | BrowserContext, args: Sequence[str] | None) -> None:
         launches.append(Launch(browser, list(args or [])))
@@ -139,10 +146,12 @@ def launches(
     monkeypatch.setattr(Config, 'LI_RM_COOKIE', None)
     monkeypatch.setattr(Config, 'LI_BCOOKIE', None)
     monkeypatch.setattr(session_source, 'DEFAULT_CHROME_PROFILE', tmp_path / 'no-profile')
-    closes_at = time.monotonic() + TEST_TIMEOUT
-    launches = block_browsers(monkeypatch, linkedin.port, closes_at)
+    closed_on_time: list[Browser | BrowserContext] = []
+    launches = block_browsers(
+        monkeypatch, linkedin.port, time.monotonic() + TEST_TIMEOUT, closed_on_time
+    )
     yield launches
-    if time.monotonic() >= closes_at:
+    if closed_on_time:
         pytest.fail(f'the browsers were closed after {TEST_TIMEOUT}s')
 
 

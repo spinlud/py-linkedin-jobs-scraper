@@ -2,8 +2,6 @@ from __future__ import annotations
 
 import asyncio
 
-from patchright.async_api import BrowserContext
-
 from linkedin_jobs_scraper import LinkedinScraper
 from linkedin_jobs_scraper.utils.browser import open_browser
 from linkedin_jobs_scraper.utils.constants import HOME_URL
@@ -20,7 +18,8 @@ def test_the_scraper_drives_a_browser_started_with_the_package_options(
     LinkedinScraper(slow_mo=0.2).scrape_job('1')
 
     _user_agent_reader, browser = launches
-    assert isinstance(browser.browser, BrowserContext)
+    # The labels the selectors anchor on are matched in English
+    assert '--lang=en-GB' in browser.requested_arguments
     user_agents = {request.headers['User-Agent'] for request in linkedin.requests}
     assert len(user_agents) == 1
     user_agent = user_agents.pop()

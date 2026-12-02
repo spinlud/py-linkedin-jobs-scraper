@@ -13,8 +13,8 @@ from .pages import HOME_TEXT
 
 
 def block_arguments(port: int) -> tuple[str, ...]:
-    """LinkedIn is the local server on that port, trusted with its own certificate. Every other
-    host is unknown, and no proxy is asked for it instead."""
+    """LinkedIn is the local server on that port, whose self-signed certificate is accepted as
+    any certificate is. Every other host is unknown, and no proxy is asked for it instead."""
     return (
         f'--host-resolver-rules=MAP www.linkedin.com:443 127.0.0.1:{port},MAP * ^NOTFOUND',
         '--no-proxy-server',
