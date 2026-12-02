@@ -3,36 +3,62 @@
 from __future__ import annotations
 
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol
 
 import pytest
-from selenium.common.exceptions import InvalidCookieDomainException, WebDriverException
 
 from linkedin_jobs_scraper.config import Config
 from linkedin_jobs_scraper.events import EventMetrics, Events
 from linkedin_jobs_scraper.exceptions import InvalidCookieException
 from linkedin_jobs_scraper.linkedin_scraper import LinkedinScraper
 from linkedin_jobs_scraper.query import Query, QueryOptions
-from linkedin_jobs_scraper.strategies import authenticated_strategy
-from linkedin_jobs_scraper.utils import session as session_module
+from linkedin_jobs_scraper.utils.browser import Error
 from linkedin_jobs_scraper.utils.constants import FEED_URL
 from linkedin_jobs_scraper.utils.job_record import RawJobRecord
 
-from .test_job_events import JOB_IDS, FakeDriver, scraper_module
+from .test_job_events import (
+    JOB_IDS,
+    FakeContext,
+    FakePage,
+    fake_browser,
+    install_fake_clock,
+    scraper_module,
+)
 
-Cookie = dict[str, str | int]
+Cookie = dict[str, object]
+
+# Where Chrome shows a document that failed to load
+ERROR_PAGE_URL = 'chrome-error://chromewebdata/'
 
 YEAR = 365 * 24 * 60 * 60
 
 
-class LinkedinBrowser(FakeDriver):
+class LinkedinContext(FakeContext):
+    """The cookie jar of the browser, and every write to it."""
+
+    def __init__(self, jar: dict[str, str]) -> None:
+        super().__init__(session=None)
+        self.cookie_jar.update(jar)
+        self.added: list[Cookie] = []
+        self.deleted: list[str] = []
+
+    async def add_cookies(self, cookies: Sequence[Cookie]) -> None:
+        self.added.extend(cookies)
+        await super().add_cookies(cookies)
+
+    async def clear_cookies(self, name: str | None = None) -> None:
+        self.deleted.append(str(name))
+        await super().clear_cookies(name)
+
+
+class LinkedinBrowser(FakePage):
     """A browser, and the sessions LinkedIn accepts from it or issues to it.
 
     A page of results renders only with an accepted session. Without one, or with a retired one,
-    LinkedIn shows its logged out page.
+    LinkedIn shows its logged out page. Chrome's error page is sent no cookie.
     """
 
     def __init__(
@@ -43,18 +69,35 @@ class LinkedinBrowser(FakeDriver):
         issued: tuple[str, ...] = (),
     ) -> None:
         super().__init__()
-        self.jar: dict[str, Cookie] = {
-            name: {'name': name, 'value': value} for name, value in (jar or {}).items()
-        }
+        self.jar_context = LinkedinContext(jar or {})
+        self.jar_context.tabs.append(self)
+        self.context = self.jar_context
+        self.jar = self.jar_context.cookie_jar
         self.accepted = set(accepted)
         self.remembered = remembered
         self.issued = iter(issued)
         self.opened: list[str] = []
-        self.added: list[Cookie] = []
-        self.deleted: list[str] = []
         self.before_search: Callable[[int], None] = lambda _number: None
         self.before_card: Callable[[str], None] = lambda _job_id: None
-        self.is_error_page = False
+        self._is_error_page = False
+
+    @property
+    def added(self) -> list[Cookie]:
+        return self.jar_context.added
+
+    @property
+    def deleted(self) -> list[str]:
+        return self.jar_context.deleted
+
+    @property
+    def is_error_page(self) -> bool:
+        return self._is_error_page
+
+    @is_error_page.setter
+    def is_error_page(self, value: bool) -> None:
+        self._is_error_page = value
+        if value:
+            self.url = ERROR_PAGE_URL
 
     @property
     def searches(self) -> int:
@@ -62,39 +105,25 @@ class LinkedinBrowser(FakeDriver):
 
     @property
     def _is_signed_in(self) -> bool:
-        return 'li_at' in self.jar and self.jar['li_at']['value'] in self.accepted
+        return self.jar.get('li_at') in self.accepted
 
-    def get(self, url: str) -> None:
+    def navigate(self, url: str) -> None:
+        super().navigate(url)
         self.opened.append(url)
-        self.is_error_page = False
+        self._is_error_page = False
         if '/jobs/search' in url:
             self.before_search(self.searches)
-        pair = tuple(
-            self.jar[name]['value'] if name in self.jar else '' for name in ('li_rm', 'bcookie')
-        )
+        pair = tuple(self.jar.get(name, '') for name in ('li_rm', 'bcookie'))
         if url == FEED_URL and pair == self.remembered:
             session = next(self.issued, None)
             if session is not None:
                 self.accepted.add(session)
-                self.jar['li_at'] = {'name': 'li_at', 'value': session}
+                self.jar['li_at'] = session
 
-    def get_cookie(self, name: str) -> Cookie | None:
-        return None if self.is_error_page else self.jar.get(name)
-
-    def add_cookie(self, cookie: Cookie) -> None:
-        if self.is_error_page:
-            raise InvalidCookieDomainException('invalid cookie domain')
-        self.added.append(cookie)
-        self.jar[str(cookie['name'])] = cookie
-
-    def delete_cookie(self, name: str) -> None:
-        self.deleted.append(name)
-        self.jar.pop(name, None)
-
-    def execute_script(self, script: str, *args: str) -> object:
+    def answer(self, script: str, arg: object) -> object:
         if 'document.location.hostname' in script:
             return 'chromewebdata' if self.is_error_page else 'www.linkedin.com'
-        if '!document.querySelector(arguments[0]) &&' in script:
+        if '!document.querySelector(appShell) &&' in script:
             return not self.is_error_page and not self._is_signed_in
         if 'performance.timeOrigin' in script:
             return None
@@ -104,7 +133,7 @@ class LinkedinBrowser(FakeDriver):
             return 429 if self.is_error_page else 200
         if self.is_error_page or not self._is_signed_in:
             return None
-        return super().execute_script(script, *args)
+        return super().answer(script, arg)
 
     def read_card(self, job_id: str) -> RawJobRecord:
         self.before_card(job_id)
@@ -139,8 +168,7 @@ def run(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Run:
     profile = tmp_path / 'profile'
     profile.mkdir()
     (profile / 'Local State').write_text('{}')
-    for module in (authenticated_strategy, session_module):
-        monkeypatch.setattr(module, 'sleep', lambda _seconds: None)
+    install_fake_clock(monkeypatch)
 
     def run_search(
         browser: LinkedinBrowser,
@@ -153,7 +181,7 @@ def run(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Run:
         monkeypatch.setattr(Config, 'LI_AT_COOKIE', li_at)
         monkeypatch.setattr(Config, 'LI_RM_COOKIE', li_rm)
         monkeypatch.setattr(Config, 'LI_BCOOKIE', bcookie)
-        monkeypatch.setattr(scraper_module, 'build_driver', lambda *_a, **_k: browser)
+        monkeypatch.setattr(scraper_module, 'open_browser', fake_browser(browser))
 
         outcome = Outcome()
 
@@ -192,7 +220,15 @@ def test_a_supplied_session_cookie_is_injected_for_the_domain_linkedin_uses(run:
     outcome = run(browser, li_at='supplied')
 
     assert outcome.job_ids == JOB_IDS
-    assert browser.added == [{'name': 'li_at', 'value': 'supplied', 'domain': '.www.linkedin.com'}]
+    assert browser.added == [
+        {
+            'name': 'li_at',
+            'value': 'supplied',
+            'domain': '.www.linkedin.com',
+            'path': '/',
+            'expires': -1,
+        }
+    ]
     assert outcome.refreshed == []
 
 
@@ -212,7 +248,7 @@ def test_an_injected_pair_is_kept_for_a_year(run: Run) -> None:
     browser = LinkedinBrowser(remembered=('rm', 'b'), issued=('issued',))
     run(browser, li_rm='rm', bcookie='b')
 
-    assert [cookie['expiry'] for cookie in browser.added] == [
+    assert [cookie['expires'] for cookie in browser.added] == [
         pytest.approx(time.time() + YEAR, abs=60),
         pytest.approx(time.time() + YEAR, abs=60),
     ]
@@ -264,7 +300,7 @@ def test_a_session_linkedin_clears_is_rebuilt_and_the_page_opened_again(run: Run
     )
 
     def clear_retired_session(_number: int) -> None:
-        if browser.jar.get('li_at', {}).get('value') == 'retired':
+        if browser.jar.get('li_at') == 'retired':
             del browser.jar['li_at']
 
     browser.before_search = clear_retired_session
@@ -344,7 +380,7 @@ def test_a_session_lost_part_way_is_rebuilt_without_delivering_a_job_twice(run: 
     def lose_session_once(job_id: str) -> None:
         if job_id == JOB_IDS[1] and next(losses, False):
             del browser.jar['li_at']
-            raise WebDriverException('the document is being replaced')
+            raise Error('the document is being replaced')
 
     browser.before_card = lose_session_once
     outcome = run(browser, li_at='supplied')
@@ -363,7 +399,7 @@ def test_the_jobs_left_when_a_session_is_lost_are_retried_and_not_failed(run: Ru
     def lose_session_once(_job_id: str) -> None:
         if next(losses, False):
             del browser.jar['li_at']
-            raise WebDriverException('the document is being replaced')
+            raise Error('the document is being replaced')
 
     browser.before_card = lose_session_once
     outcome = run(browser, li_at='supplied')
@@ -377,7 +413,7 @@ def test_a_session_lost_part_way_every_time_is_rebuilt_twice(run: Run) -> None:
 
     def lose_session(_job_id: str) -> None:
         del browser.jar['li_at']
-        raise WebDriverException('the document is being replaced')
+        raise Error('the document is being replaced')
 
     browser.before_card = lose_session
     outcome = run(browser, li_at='supplied')
@@ -393,7 +429,7 @@ def test_a_failure_on_an_error_page_does_not_spend_a_credential(run: Run) -> Non
     def fail_on_an_error_page(job_id: str) -> None:
         if job_id == JOB_IDS[0]:
             browser.is_error_page = True
-            raise WebDriverException('the document is being replaced')
+            raise Error('the document is being replaced')
 
     browser.before_card = fail_on_an_error_page
     outcome = run(browser, li_at='supplied')
@@ -409,10 +445,24 @@ def test_a_run_ending_on_an_error_page_still_reports_the_issued_session(run: Run
     def fail_on_an_error_page(job_id: str) -> None:
         if job_id == JOB_IDS[1]:
             browser.is_error_page = True
-            raise WebDriverException('the document is being replaced')
+            raise Error('the document is being replaced')
 
     browser.before_card = fail_on_an_error_page
     browser.before_search = lambda number: setattr(browser, 'is_error_page', number > 1)
     outcome = run(browser, li_rm='rm', bcookie='b')
 
     assert outcome.refreshed == ['issued']
+
+
+def test_a_throttled_feed_does_not_end_the_run_as_a_refused_session(run: Run) -> None:
+    class ThrottledFeed(LinkedinBrowser):
+        def navigate(self, url: str) -> None:
+            super().navigate(url)
+            self.is_error_page = url == FEED_URL
+
+    browser = ThrottledFeed(remembered=('rm', 'b'), issued=('issued',))
+    outcome = run(browser, li_rm='rm', bcookie='b')
+
+    assert outcome.error is None
+    assert outcome.invalid_sessions == 0
+    assert browser.searches == 0

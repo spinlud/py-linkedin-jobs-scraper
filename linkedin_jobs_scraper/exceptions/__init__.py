@@ -1,15 +1,15 @@
 from .exceptions import (
     CallbackException,
-    ChromedriverResolutionException,
     InvalidCookieException,
     LocationResolutionError,
+    ProxyAuthenticationError,
     UnresolvedLocationError,
 )
 
 __all__ = [
     'CallbackException',
-    'ChromedriverResolutionException',
     'InvalidCookieException',
     'LocationResolutionError',
+    'ProxyAuthenticationError',
     'UnresolvedLocationError',
 ]

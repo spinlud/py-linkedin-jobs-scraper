@@ -49,16 +49,9 @@ EXPECTED_SEARCHES = {
 
 
 def test_run(caplog: pytest.LogCaptureFixture) -> None:
-    # Change other logger levels
-    logging.getLogger('urllib3').setLevel(logging.WARNING)
-    logging.getLogger('selenium').setLevel(logging.WARNING)
-
     scraper = LinkedinScraper(
-        chrome_executable_path=None,
-        chrome_options=None,
         chrome_user_data_dir=os.environ.get('LI_CHROME_USER_DATA_DIR'),
         headless=True,
-        max_workers=1,
         slow_mo=0.8,
     )
 
@@ -142,11 +135,8 @@ def test_scrape_single_job() -> None:
     job_id = captured_job_ids[0]
 
     scraper = LinkedinScraper(
-        chrome_executable_path=None,
-        chrome_options=None,
         chrome_user_data_dir=os.environ.get('LI_CHROME_USER_DATA_DIR'),
         headless=True,
-        max_workers=1,
         slow_mo=0.8,
     )
 
@@ -170,11 +160,8 @@ def test_scrape_single_job() -> None:
 
 def test_scrape_single_job_not_found() -> None:
     scraper = LinkedinScraper(
-        chrome_executable_path=None,
-        chrome_options=None,
         chrome_user_data_dir=os.environ.get('LI_CHROME_USER_DATA_DIR'),
         headless=True,
-        max_workers=1,
         slow_mo=0.8,
     )
 

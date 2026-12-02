@@ -5,11 +5,89 @@ Notable releases of `linkedin-jobs-scraper` are recorded here, in the format of
 
 ## [Unreleased]
 
+### Added
+
+- `run_async` and `scrape_job_async`, to await from a running event loop such as Jupyter's.
+- A callback can be a coroutine function; the run awaits it before going on.
+- `chrome_path` and `chrome_args` parameters of `LinkedinScraper`, and `--chrome-path` on the CLI.
+  `chrome_args` are appended to the package's flags; `--user-data-dir`, `--headless`,
+  `--user-agent`, `--proxy-server`, `--lang`, `--enable-automation`, `--disable-blink-features`,
+  `--password-store`, `--remote-debugging-port`, `--remote-debugging-address` and
+  `--remote-debugging-pipe` raise `ValueError`, with one dash or two and in any case.
+- A `proxy` URL parameter of `LinkedinScraper` and `sign_in`, and `--proxy` with `LI_PROXY` as its
+  fallback on the CLI. Its credentials are never printed; a proxy that refuses them raises
+  `ProxyAuthenticationError`.
+
+### Changed
+
+- The installed Google Chrome is driven through Patchright instead of Selenium and chromedriver:
+  no driver is resolved or downloaded, and Chromium is not supported.
+- `run` and `scrape_job` raise `RuntimeError` when called inside a running event loop.
+- `LinkedinScraper` raises `ValueError` for a `headless` that is not a bool.
+- The queries of a run go one after another, each in its own browser.
+- `has_credentials` and `ensure_session` of `linkedin_jobs_scraper.login` are coroutines.
+- Chrome starts sandboxed, except as root on Linux: in a container where the sandbox cannot start
+  (no user namespaces), pass `chrome_args=['--no-sandbox']`. 9.x always passed `--no-sandbox`.
+- Chrome starts with WebGL, storage partitioning and a
+  1920x1080 screen in headless, as a person's Chrome has them. It no longer ignores certificate
+  errors, and refuses downloads.
+
+### Removed
+
+- The `chrome_executable_path`, `chrome_binary_location`, `chrome_options` and `max_workers`
+  parameters of `LinkedinScraper`, and the `executable_path` and `binary_location` parameters of
+  `sign_in`.
+- The `--chrome-executable-path` and `--chrome-binary-location` CLI flags.
+- `ChromedriverResolutionException`.
+- `LinkedinScraper.emit`: events reach callbacks registered with `on`.
+
 ### Fixed
 
+- A session LinkedIn refused mid-run that no credential could replace now aborts the run with
+  `INVALID_SESSION` and `InvalidCookieException`, instead of skipping the location silently.
+- A feed that fails to open while a session is being reissued skips the location instead of
+  aborting the run with `InvalidCookieException`.
+- A job that times out on a session LinkedIn cleared ends the page and rebuilds the session,
+  instead of failing every job left on it.
+- A cookie the browser refuses to set or read is logged by its name and the error's type only,
+  never with the browser's message, which can quote the cookie. A remember-me cookie `lijs login`
+  cannot read is reported as a warning instead of silently taken for absent.
+- `sign_in` accepts a profile path with `..` in it, and a sign in that cannot create the profile
+  leaves a parent directory it created in place if anything else has written to it.
 - Every job ended in "Timeout on loading job details": LinkedIn no longer keys the "About the
   job" section by the job id. It is found as the posting in the column holding a link to the job,
   whatever the account's language.
+- A page that navigates off LinkedIn while the session is checked is no longer taken for a lost
+  session, which made the run authenticate again.
+- A search with a `limit` stops paginating when LinkedIn repeats its last page of results, or at
+  1000 results, instead of opening page after page of jobs it has already seen.
+- A throttled or failed load while LinkedIn issues a session from the remember me cookie skips the
+  location instead of ending the run with `INVALID_SESSION`.
+- A job list that cannot be read for a moment keeps the ids already read, and one never read
+  is reported as unreadable instead of as no jobs found.
+- A location control that paints after the cards, or cookies that cannot be read, are no longer
+  taken for a wrong location or a lost session.
+- A browser that exits mid-query ends that query with an `ERROR` event, instead of waiting out
+  every remaining job and ending as if the search were done; the next query opens a new browser.
+- Location suggestions that could never be read skip the location as unresolved, instead of
+  being remembered for the rest of the process as a name LinkedIn does not know.
+- Ctrl-C while the headless User-Agent is probed reaches the caller even when the probe's browser
+  then fails to close, and Ctrl-C in a callback no longer asks the page for one more reading.
+- `on` accepts any callback that can be called with the event's arguments, such as one with
+  parameters of its own defaults, and refuses one with keyword-only parameters. A `once`
+  callback runs once even when a later callback raises, and a callback added or removed by
+  another takes effect from the next event.
+
+### Migrating from 9.x
+
+| 9.x | Now |
+|---|---|
+| `chrome_executable_path`, `chrome_binary_location` | `chrome_path`, the Chrome binary; no chromedriver |
+| `chrome_options` | `chrome_args`, a list of flags |
+| `--chrome-executable-path`, `--chrome-binary-location` | `--chrome-path` |
+| `sign_in(executable_path=..., binary_location=...)` | `sign_in(chrome_path=...)` |
+| `max_workers` | none: the queries run one after another |
+| `--no-sandbox` always passed | sandboxed except as root on Linux; `chrome_args=['--no-sandbox']` to turn it off |
 
 ## [9.1.1] - 2026-11-26
 

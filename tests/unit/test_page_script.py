@@ -2,47 +2,120 @@
 
 from __future__ import annotations
 
+import asyncio
+import time
 from collections.abc import Callable
-from unittest.mock import MagicMock
+from pathlib import Path
 
 import pytest
 
-from linkedin_jobs_scraper.strategies.authenticated_strategy import read_single_job_state
+import linkedin_jobs_scraper
+from linkedin_jobs_scraper.query import Query, QueryOptions
+from linkedin_jobs_scraper.strategies import authenticated_strategy
+from linkedin_jobs_scraper.strategies.authenticated_strategy import (
+    AuthenticatedStrategy,
+    read_single_job_state,
+)
+from linkedin_jobs_scraper.utils import location_picker
 from linkedin_jobs_scraper.utils.location_picker import PickedLocation, first_suggestion
 from linkedin_jobs_scraper.utils.page_script import (
+    MIN_SCRIPT_TIMEOUT,
     PageAnswerError,
     as_int,
     as_mapping,
     as_str,
-    read_cookie_value,
     read_job_details,
     read_job_record,
     read_list,
     read_str,
     read_suggestions,
-    read_target_infos,
     read_texts,
     read_throttle_reading,
     read_value,
-    run_async_script,
-    run_cdp,
     run_script,
+)
+from tests.unit.test_job_events import FakePage, _scraper
+
+
+class EchoPage(FakePage):
+    """Answers each evaluate with the script and the argument it received."""
+
+    def answer(self, script: str, arg: object) -> object:
+        return [script, arg]
+
+
+def test_a_script_and_its_argument_reach_the_page_unchanged() -> None:
+    page = EchoPage()
+
+    answer = asyncio.run(run_script(page, '(x) => x', ['a', 1]))  # type: ignore[arg-type]  # a fake page
+
+    assert answer == ['(x) => x', ['a', 1]]
+    assert page.worlds == [None]
+
+
+def test_no_page_script_runs_outside_the_isolated_world(monkeypatch: pytest.MonkeyPatch) -> None:
+    page = FakePage()
+    scraper = _scraper(monkeypatch, page)
+
+    scraper.run(Query(query='engineer', options=QueryOptions(locations=['103350119'], limit=2)))
+
+    assert page.worlds
+    assert all(world is None for world in page.worlds)
+
+
+def test_no_module_chooses_the_world_a_script_runs_in() -> None:
+    package = Path(linkedin_jobs_scraper.__file__).parent
+    sources = sorted(package.rglob('*.py'))
+
+    assert sources
+    assert [str(f) for f in sources if 'isolated_context' in f.read_text(encoding='utf-8')] == []
+
+
+class BlockedPage(FakePage):
+    """A page whose every evaluate waits forever, as one does behind a pending navigation."""
+
+    async def evaluate(
+        self, script: str, arg: object = None, isolated_context: bool | None = None
+    ) -> object:
+        await asyncio.Event().wait()
+        return None
+
+
+def test_a_polling_deadline_holds_while_an_evaluate_blocks() -> None:
+    timeout = 0.3
+    start = time.monotonic()
+
+    rendered = asyncio.run(
+        AuthenticatedStrategy._wait_for_container(BlockedPage(), timeout=timeout)  # type: ignore[arg-type]  # a fake page
+    )
+
+    assert rendered is False
+    assert time.monotonic() - start < timeout + MIN_SCRIPT_TIMEOUT + 0.5
+
+
+def test_a_script_the_page_never_answers_times_out() -> None:
+    with pytest.raises(asyncio.TimeoutError):
+        asyncio.run(run_script(BlockedPage(), '() => 1', timeout=0.1))  # type: ignore[arg-type]  # a fake page
+
+
+SCRIPTS = sorted(
+    (f'{module.__name__}.{name}', value)
+    for module in (authenticated_strategy, location_picker)
+    for name, value in vars(module).items()
+    if name.endswith('_SCRIPT') and isinstance(value, str)
 )
 
 
-def test_scripts_and_cdp_commands_reach_selenium_unchanged() -> None:
-    driver = MagicMock()
-    driver.execute_script.return_value = 'sync'
-    driver.execute_async_script.return_value = 'async'
-    driver.execute_cdp_cmd.return_value = {'targetInfos': []}
+def test_the_module_scripts_are_found() -> None:
+    names = {name.rsplit('.', 1)[1] for name, _ in SCRIPTS}
+    assert {'GET_JOB_IDS_SCRIPT', 'READ_SUGGESTIONS_SCRIPT'} <= names
 
-    assert run_script(driver, 'return arguments[0]', 1, 'a') == 'sync'
-    assert run_async_script(driver, 'arguments[0]()', ['a']) == 'async'
-    assert run_cdp(driver, 'Target.getTargets', {}) == {'targetInfos': []}
 
-    driver.execute_script.assert_called_once_with('return arguments[0]', 1, 'a')
-    driver.execute_async_script.assert_called_once_with('arguments[0]()', ['a'])
-    driver.execute_cdp_cmd.assert_called_once_with('Target.getTargets', {})
+@pytest.mark.parametrize('name, script', SCRIPTS)
+def test_a_module_script_is_a_function_expression(name: str, script: str) -> None:
+    assert script.strip().startswith('('), name
+    assert '=>' in script, name
+    assert 'arguments[' not in script, name
 
 
 def test_readers_return_what_the_page_holds() -> None:
@@ -166,34 +239,6 @@ def test_a_malformed_suggestion_after_the_pick_is_not_read() -> None:
     assert first_suggestion(read_suggestions([suggestion, {'href': 1}])) == PickedLocation(
         geo_id='90009885', label='Rome, Latium, Italy'
     )
-
-
-@pytest.mark.parametrize('answer', [None, {}, {'name': 'li_at'}, {'name': 'li_at', 'value': None}])
-def test_a_cookie_not_in_the_jar_has_no_value(answer: object) -> None:
-    assert read_cookie_value(answer) is None
-
-
-def test_a_cookie_is_read_by_its_value() -> None:
-    assert read_cookie_value({'name': 'li_at', 'value': 'x', 'expiry': 1795614876}) == 'x'
-
-
-def test_a_cookie_names_its_wrong_field() -> None:
-    with pytest.raises(PageAnswerError, match='value: expected a string, found int'):
-        read_cookie_value({'name': 'li_at', 'value': 1})
-
-
-@pytest.mark.parametrize('answer', [None, {}, {'targetInfos': []}])
-def test_an_answer_without_tabs_lists_none(answer: object) -> None:
-    assert read_target_infos(answer) == []
-
-
-def test_tabs_are_listed_unread() -> None:
-    assert read_target_infos({'targetInfos': [{'type': 'page'}, None]}) == [{'type': 'page'}, None]
-
-
-def test_a_list_of_tabs_names_its_wrong_field() -> None:
-    with pytest.raises(PageAnswerError, match='targetInfos: expected a list, found NoneType'):
-        read_target_infos({'targetInfos': None})
 
 
 @pytest.mark.parametrize('answer', [[1795614876986.7, 0], [1795614876986, 2]])

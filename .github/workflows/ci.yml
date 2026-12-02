@@ -60,8 +60,6 @@ jobs:
         with:
           version: latest-known
 
-      - run: npm run test:browser:driver
-
       - run: npm run test:browser
 
   # The one required check. Without `always()` a failed dependency would skip this job, and a

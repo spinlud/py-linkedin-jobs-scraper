@@ -59,8 +59,6 @@ from linkedin_jobs_scraper.utils.browser_errors import BROWSER_ERRORS
 from linkedin_jobs_scraper.utils.session import REMEMBER_COOKIE_NAME, SESSION_COOKIE_NAME
 
 logging.basicConfig(level=logging.DEBUG, format='%(asctime)s %(levelname)-7s %(message)s')
-logging.getLogger('urllib3').setLevel(logging.WARNING)
-logging.getLogger('selenium').setLevel(logging.WARNING)
 
 # The page dumps that name a 429 are logged at debug, and telling throttling apart from a
 # lost session is the whole point of the run. They go to the spy, not to the console.
@@ -114,7 +112,7 @@ log_spy = LogSpy()
 logging.getLogger(Config.LOGGER_NAMESPACE).addHandler(log_spy)
 
 
-def retire_session(driver) -> None:
+async def retire_session(page) -> None:
     """Leave the browser holding nothing that will authenticate its next request."""
 
     # ruff: ignore[PLW0603] the counter of a script that runs once
@@ -122,7 +120,7 @@ def retire_session(driver) -> None:
 
     for name in (SESSION_COOKIE_NAME, REMEMBER_COOKIE_NAME):
         try:
-            driver.delete_cookie(name)
+            await page.context.clear_cookies(name=name)
         except BROWSER_ERRORS as e:
             print(f'>>> failed to delete {name}: {e}')
 
@@ -140,13 +138,13 @@ def patch_paginate(every: bool) -> None:
     original = AuthenticatedStrategy._paginate
     calls = {'n': 0}
 
-    def patched(self, driver, url, tag):
+    async def patched(self, page, url, tag):
         calls['n'] += 1
 
         if every or calls['n'] == 2:
-            retire_session(driver)
+            await retire_session(page)
 
-        return original(self, driver, url, tag)
+        return await original(self, page, url, tag)
 
     AuthenticatedStrategy._paginate = patched  # type: ignore[method-assign]  # replaced for this run
 
@@ -163,14 +161,14 @@ def patch_read_job_details() -> None:
     original = AuthenticatedStrategy._read_job_details
     calls = {'n': 0}
 
-    def patched(driver, job_id, *args, **kwargs):
+    async def patched(page, job_id, *args, **kwargs):
         calls['n'] += 1
 
         if calls['n'] == MIDPAGE_JOB_INDEX:
-            retire_session(driver)
+            await retire_session(page)
             raise RuntimeError('provoked failure on a job whose session has just been retired')
 
-        return original(driver, job_id, *args, **kwargs)
+        return await original(page, job_id, *args, **kwargs)
 
     AuthenticatedStrategy._read_job_details = staticmethod(patched)  # type: ignore[method-assign]  # replaced for this run
 
@@ -288,7 +286,7 @@ def main() -> int:
     else:
         patch_paginate(every=MODE == 'every')
 
-    scraper = LinkedinScraper(headless=True, max_workers=1, slow_mo=SLOW_MO, page_load_timeout=40)
+    scraper = LinkedinScraper(headless=True, slow_mo=SLOW_MO, page_load_timeout=40)
 
     scraper.on(Events.DATA, on_data)
     scraper.on(Events.METRICS, on_metrics)

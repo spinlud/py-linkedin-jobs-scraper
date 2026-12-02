@@ -2,23 +2,21 @@
 
 from __future__ import annotations
 
+import asyncio
 import subprocess
-import threading
-from collections.abc import Iterator
+import time
+from collections.abc import Iterator, Sequence
 from datetime import datetime, tzinfo
 from pathlib import Path
 from typing import NamedTuple
 
 import pytest
-from selenium import webdriver
-from selenium.webdriver.chrome.options import Options
-from selenium.webdriver.chrome.service import Service
-from selenium.webdriver.remote.webdriver import WebDriver
+from patchright.async_api import Browser, BrowserContext, BrowserType, ProxySettings
 
 from linkedin_jobs_scraper.config import Config
-from linkedin_jobs_scraper.exceptions import ChromedriverResolutionException
 from linkedin_jobs_scraper.strategies import authenticated_strategy
-from linkedin_jobs_scraper.utils import chrome_driver, session_source
+from linkedin_jobs_scraper.utils import browser as browser_module
+from linkedin_jobs_scraper.utils import session_source
 
 from .fake_linkedin import SESSION, FakeLinkedin
 from .network_block import assert_blocked, block_arguments
@@ -28,32 +26,100 @@ TEST_TIMEOUT = 30
 
 
 class Launch(NamedTuple):
-    """A browser the package started, and the arguments it asked for, the block not included."""
+    """A browser the package started, the arguments it asked for, the block not included, and
+    the binary and proxy it asked for."""
 
-    driver: WebDriver
+    browser: Browser | BrowserContext
     requested_arguments: list[str]
+    executable_path: str | Path | None = None
+    proxy: ProxySettings | None = None
 
 
-def block_browsers(monkeypatch: pytest.MonkeyPatch, port: int) -> list[Launch]:
+def block_browsers(
+    monkeypatch: pytest.MonkeyPatch,
+    port: int,
+    closes_at: float | None = None,
+    closed_on_time: list[Browser | BrowserContext] | None = None,
+) -> list[Launch]:
     """
     Cut off every browser the package starts, the short one that reads the User-Agent included
 
-    The block is added to the options the package built, on their way to Chrome: passing
-    chrome_options instead would replace those options, and the way headless is masked.
+    The block is added to the arguments the package passes, on their way to Chrome. A browser
+    still open at closes_at, a time.monotonic() value, is closed on the loop that runs it: a
+    search that no longer finds its jobs goes on from page to page, and without a browser it
+    ends. Each browser closed that way is added to closed_on_time.
     """
     launches: list[Launch] = []
+    launch = BrowserType.launch
+    launch_persistent_context = BrowserType.launch_persistent_context
+    closing: list[asyncio.Task[None]] = []
 
-    class BlockedChrome(webdriver.Chrome):
-        def __init__(self, options: Options, service: Service) -> None:
-            launches.append(Launch(self, list(options.arguments)))
-            for argument in block_arguments(port):
-                options.add_argument(argument)
-            super().__init__(options=options, service=service)
+    def close_on_time(browser: Browser | BrowserContext) -> None:
+        if closes_at is None:
+            return
+        loop = asyncio.get_running_loop()
 
-    monkeypatch.setattr(webdriver, 'Chrome', BlockedChrome)
-    # Selenium Manager answers from its cache, and reports to nobody
-    monkeypatch.setenv('SE_OFFLINE', 'true')
-    monkeypatch.setenv('SE_AVOID_STATS', 'true')
+        def close() -> None:
+            if closed_on_time is not None:
+                closed_on_time.append(browser)
+            closing.append(loop.create_task(browser.close()))
+
+        loop.call_later(closes_at - time.monotonic(), close)
+
+    def recorded(launched: Launch) -> None:
+        launches.append(launched)
+        close_on_time(launched.browser)
+
+    async def blocked_launch(
+        self: BrowserType,
+        *,
+        channel: str | None = None,
+        executable_path: str | Path | None = None,
+        headless: bool | None = None,
+        args: Sequence[str] | None = None,
+    ) -> Browser:
+        browser = await launch(
+            self,
+            channel=channel,
+            executable_path=executable_path,
+            headless=headless,
+            args=[*(args or []), *block_arguments(port)],
+        )
+        recorded(Launch(browser, list(args or []), executable_path))
+        return browser
+
+    async def blocked_launch_persistent_context(
+        self: BrowserType,
+        user_data_dir: str | Path,
+        *,
+        channel: str | None = None,
+        executable_path: str | Path | None = None,
+        headless: bool | None = None,
+        no_viewport: bool | None = None,
+        accept_downloads: bool | None = None,
+        chromium_sandbox: bool | None = None,
+        ignore_default_args: bool | Sequence[str] | None = None,
+        args: Sequence[str] | None = None,
+        proxy: ProxySettings | None = None,
+    ) -> BrowserContext:
+        context = await launch_persistent_context(
+            self,
+            user_data_dir,
+            channel=channel,
+            executable_path=executable_path,
+            headless=headless,
+            no_viewport=no_viewport,
+            accept_downloads=accept_downloads,
+            chromium_sandbox=chromium_sandbox,
+            ignore_default_args=ignore_default_args,
+            args=[*(args or []), *block_arguments(port, proxy)],
+            proxy=proxy,
+        )
+        recorded(Launch(context, list(args or []), executable_path, proxy))
+        return context
+
+    monkeypatch.setattr(BrowserType, 'launch', blocked_launch)
+    monkeypatch.setattr(BrowserType, 'launch_persistent_context', blocked_launch_persistent_context)
     return launches
 
 
@@ -79,10 +145,6 @@ def _block_holds(certificate: Path) -> None:
             assert_blocked(fake)
         except AssertionError as e:
             pytest.exit(f'The network block does not hold: {e}', returncode=1)
-        except ChromedriverResolutionException as e:
-            pytest.exit(
-                f'Run `npm run test:browser:driver` once, for this Chrome: {e}', returncode=1
-            )
 
 
 @pytest.fixture
@@ -95,28 +157,18 @@ def linkedin(certificate: Path) -> Iterator[FakeLinkedin]:
 def launches(
     monkeypatch: pytest.MonkeyPatch, linkedin: FakeLinkedin, tmp_path: Path
 ) -> Iterator[list[Launch]]:
-    monkeypatch.setattr(chrome_driver, '_masked_user_agent', None)
-    monkeypatch.setattr(chrome_driver, '_is_user_agent_resolved', False)
+    monkeypatch.setattr(browser_module, '_masked_user_agents', {})
     # With a cookie Chrome gets a profile of its own, deleted when it closes
     monkeypatch.setattr(Config, 'LI_AT_COOKIE', SESSION)
     monkeypatch.setattr(Config, 'LI_RM_COOKIE', None)
     monkeypatch.setattr(Config, 'LI_BCOOKIE', None)
     monkeypatch.setattr(session_source, 'DEFAULT_CHROME_PROFILE', tmp_path / 'no-profile')
-    launches = block_browsers(monkeypatch, linkedin.port)
-
-    timed_out = threading.Event()
-
-    def close() -> None:
-        timed_out.set()
-        for launch in launches:
-            chrome_driver.quit_driver(launch.driver)
-
-    # A search that no longer finds its jobs goes on from page to page: without a browser it ends
-    deadline = threading.Timer(TEST_TIMEOUT, close)
-    deadline.start()
+    closed_on_time: list[Browser | BrowserContext] = []
+    launches = block_browsers(
+        monkeypatch, linkedin.port, time.monotonic() + TEST_TIMEOUT, closed_on_time
+    )
     yield launches
-    deadline.cancel()
-    if timed_out.is_set():
+    if closed_on_time:
         pytest.fail(f'the browsers were closed after {TEST_TIMEOUT}s')
 
 

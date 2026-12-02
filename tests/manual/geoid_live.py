@@ -3,23 +3,15 @@
 Uses the pre-authenticated Chrome profile in LI_CHROME_USER_DATA_DIR, so no credential env vars
 are needed. Ensure no other Chrome instance holds the profile before running.
 
-    PATH="/usr/bin:/bin" PYTHONPATH=. LI_CHROME_USER_DATA_DIR=<profile> \
-        python tests/manual/geoid_live.py
-
-PATH="/usr/bin:/bin" hides any stray chromedriver so Selenium Manager fetches a
-match for the local Chrome.
+    PYTHONPATH=. LI_CHROME_USER_DATA_DIR=<profile> python tests/manual/geoid_live.py
 """
 
-import logging
 import os
 import sys
 
 from linkedin_jobs_scraper import LinkedinScraper
 from linkedin_jobs_scraper.events import EventData, Events
 from linkedin_jobs_scraper.query import Location, Query, QueryOptions
-
-logging.getLogger('urllib3').setLevel(logging.WARNING)
-logging.getLogger('selenium').setLevel(logging.WARNING)
 
 USER_DATA_DIR = os.environ['LI_CHROME_USER_DATA_DIR']
 GEO_ID = '103644278'
@@ -46,7 +38,6 @@ def on_end() -> None:
 
 scraper = LinkedinScraper(
     headless=True,
-    max_workers=1,
     slow_mo=0.8,
     chrome_user_data_dir=USER_DATA_DIR,
 )

@@ -7,15 +7,16 @@ touched, and every browser launch is replaced with a stub: no network, no Chrome
 
 from __future__ import annotations
 
+import asyncio
 import importlib
 import logging
 import stat
-from collections.abc import Callable
+import threading
+from collections.abc import AsyncIterator, Callable, Coroutine
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 import pytest
-from selenium.common.exceptions import InvalidSessionIdException
-from selenium.webdriver.chrome.options import Options
 
 from linkedin_jobs_scraper import login as login_module
 from linkedin_jobs_scraper.config import Config
@@ -23,14 +24,15 @@ from linkedin_jobs_scraper.events import Events
 from linkedin_jobs_scraper.exceptions import InvalidCookieException
 from linkedin_jobs_scraper.linkedin_scraper import LinkedinScraper
 from linkedin_jobs_scraper.query import Query
-from linkedin_jobs_scraper.strategies import authenticated_strategy as strategy_module
-from linkedin_jobs_scraper.utils import chrome_driver as chrome_driver_module
 from linkedin_jobs_scraper.utils import session_source as session_source_module
+from linkedin_jobs_scraper.utils.browser import Error
 from linkedin_jobs_scraper.utils.session_source import (
     SessionSourceKind,
     create_profile_dir,
     resolve_session_source,
 )
+
+from .test_job_events import FakePage, fake_browser, install_fake_clock
 
 scraper_module = importlib.import_module('linkedin_jobs_scraper.linkedin_scraper')
 main_module = importlib.import_module('linkedin_jobs_scraper.cli.main')
@@ -56,8 +58,8 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     )
     for name in ('LI_AT_COOKIE', 'LI_RM_COOKIE', 'LI_BCOOKIE'):
         monkeypatch.setattr(Config, name, None)
-    monkeypatch.setattr(scraper_module, 'build_driver', _block_browser)
-    monkeypatch.setattr(login_module, 'build_driver', _block_browser)
+    monkeypatch.setattr(scraper_module, 'open_browser', _block_browser)
+    monkeypatch.setattr(login_module, 'open_browser', _block_browser)
     return home_dir
 
 
@@ -99,12 +101,12 @@ def _mode_at_launch(monkeypatch: pytest.MonkeyPatch, profile: Path) -> dict[Path
             modes[directory] = _mode(directory)
         raise BrowserLaunchBlocked
 
-    monkeypatch.setattr(login_module, 'build_driver', _record)
+    monkeypatch.setattr(login_module, 'open_browser', _record)
     return modes
 
 
 def _run_once(scraper: LinkedinScraper) -> None:
-    # build_driver is stubbed, so the query fails inside its worker and is reported as an
+    # open_browser is stubbed, so the query fails inside its worker and is reported as an
     # ERROR event rather than raised
     scraper.run(Query(query='engineer'))
 
@@ -118,32 +120,17 @@ def _error_lines(text: str) -> list[str]:
 
 def test_explicit_profile_beats_cookies(home: Path, cookie_pair: None, tmp_path: Path) -> None:
     profile = tmp_path / 'explicit'
-    scraper = LinkedinScraper(chrome_user_data_dir=str(profile), max_workers=3)
+    scraper = LinkedinScraper(chrome_user_data_dir=str(profile))
 
     assert scraper.session_source.kind is SessionSourceKind.PROFILE
     assert scraper.chrome_user_data_dir == str(profile)
-    assert scraper._pool._max_workers == 1
-
-
-def test_chrome_options_user_data_dir_counts_as_explicit(home: Path, tmp_path: Path) -> None:
-    options = Options()
-    options.add_argument(f'--user-data-dir={tmp_path / "from-options"}')
-
-    source = resolve_session_source(None, options)
-    scraper = LinkedinScraper(chrome_options=options, max_workers=3)
-
-    assert source.kind is SessionSourceKind.OPTIONS_PROFILE
-    assert source.options_user_data_dir == str(tmp_path / 'from-options')
-    assert scraper.chrome_user_data_dir is None
-    assert scraper._pool._max_workers == 3
 
 
 def test_cookies_without_profile_use_cookie_mode(home: Path, cookie_pair: None) -> None:
-    scraper = LinkedinScraper(max_workers=3)
+    scraper = LinkedinScraper()
 
     assert scraper.session_source.kind is SessionSourceKind.COOKIES
     assert scraper.chrome_user_data_dir is None
-    assert scraper._pool._max_workers == 3
 
 
 def test_session_cookie_alone_uses_cookie_mode(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -163,12 +150,11 @@ def test_half_a_cookie_pair_falls_back_to_default_profile(
     assert source.chrome_user_data_dir == default_profile
 
 
-def test_neither_uses_default_profile_with_one_worker(home: Path, default_profile: Path) -> None:
-    scraper = LinkedinScraper(max_workers=3)
+def test_neither_uses_default_profile(home: Path, default_profile: Path) -> None:
+    scraper = LinkedinScraper()
 
     assert scraper.session_source.kind is SessionSourceKind.DEFAULT_PROFILE
     assert scraper.chrome_user_data_dir == str(default_profile)
-    assert scraper._pool._max_workers == 1
 
 
 def test_explicit_profile_expands_tilde(home: Path) -> None:
@@ -255,7 +241,6 @@ def test_cli_jobs_reports_missing_default_profile(
     [
         ('default', 'Session source: Chrome profile ~/.lijs/chrome-profile (default)'),
         ('explicit', 'Session source: Chrome profile ~/explicit'),
-        ('options', 'Session source: Chrome profile /opt/profile (from chrome_options)'),
         ('pair', 'Session source: cookie pair from environment (LI_RM_COOKIE, LI_BCOOKIE)'),
         ('li_at', 'Session source: session cookie from environment (LI_AT_COOKIE)'),
     ],
@@ -270,25 +255,19 @@ def test_one_session_source_line_per_run(
 ) -> None:
     caplog.set_level(logging.INFO, logger=Config.LOGGER_NAMESPACE)
     chrome_user_data_dir: str | None = None
-    chrome_options: Options | None = None
 
     if setup == 'default':
         _populate(default_profile)
     elif setup == 'explicit':
         _populate(home / 'explicit')
         chrome_user_data_dir = '~/explicit'
-    elif setup == 'options':
-        chrome_options = Options()
-        chrome_options.add_argument('--user-data-dir=/opt/profile')
     elif setup == 'pair':
         monkeypatch.setattr(Config, 'LI_RM_COOKIE', 'remember-value')
         monkeypatch.setattr(Config, 'LI_BCOOKIE', 'browser-id-value')
     else:
         monkeypatch.setattr(Config, 'LI_AT_COOKIE', 'session-value')
 
-    scraper = LinkedinScraper(
-        chrome_user_data_dir=chrome_user_data_dir, chrome_options=chrome_options
-    )
+    scraper = LinkedinScraper(chrome_user_data_dir=chrome_user_data_dir)
     scraper.on(Events.ERROR, lambda _error: None)
     _run_once(scraper)
 
@@ -350,7 +329,7 @@ def test_sign_in_expands_tilde(home: Path, monkeypatch: pytest.MonkeyPatch) -> N
         received.append((str(profile), _mode(profile)))
         raise BrowserLaunchBlocked
 
-    monkeypatch.setattr(login_module, 'build_driver', _record)
+    monkeypatch.setattr(login_module, 'open_browser', _record)
 
     with pytest.raises(BrowserLaunchBlocked):
         login_module.sign_in('~/custom-profile')
@@ -361,7 +340,7 @@ def test_sign_in_expands_tilde(home: Path, monkeypatch: pytest.MonkeyPatch) -> N
 def test_has_credentials_without_profile_dir_opens_no_browser(
     home: Path, default_profile: Path
 ) -> None:
-    assert login_module.has_credentials() is False
+    assert asyncio.run(login_module.has_credentials()) is False
     assert not default_profile.exists()
 
 
@@ -382,7 +361,7 @@ def test_cli_login_without_flag_uses_default_profile(
 ) -> None:
     received: list[object] = []
 
-    def _sign_in(profile: object, *_args: object) -> None:
+    def _sign_in(profile: object, **_options: object) -> None:
         received.append(profile)
 
     monkeypatch.setattr(main_module, 'sign_in', _sign_in)
@@ -398,7 +377,7 @@ def test_cli_login_without_flag_uses_default_profile(
 def test_cli_login_expands_tilde(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     received: list[object] = []
 
-    def _sign_in(profile: object, *_args: object) -> None:
+    def _sign_in(profile: object, **_options: object) -> None:
         received.append(profile)
 
     monkeypatch.setattr(main_module, 'sign_in', _sign_in)
@@ -408,83 +387,71 @@ def test_cli_login_expands_tilde(home: Path, monkeypatch: pytest.MonkeyPatch) ->
     assert received == [home / 'custom-profile']
 
 
-# Driver options
-
-
-def test_build_driver_adds_profile_to_caller_options(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(chrome_driver_module, '_build_chrome_service', _block_browser)
-    options = Options()
-
-    with pytest.raises(BrowserLaunchBlocked):
-        chrome_driver_module.build_driver(options=options, chrome_user_data_dir=str(tmp_path / 'p'))
-
-    assert f'--user-data-dir={(tmp_path / "p").resolve()}' in options.arguments
-
-
-def test_build_driver_keeps_caller_user_data_dir(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(chrome_driver_module, '_build_chrome_service', _block_browser)
-    options = Options()
-    options.add_argument('--user-data-dir=/opt/profile')
-
-    with pytest.raises(BrowserLaunchBlocked):
-        chrome_driver_module.build_driver(options=options, chrome_user_data_dir=str(tmp_path / 'p'))
-
-    assert [
-        argument for argument in options.arguments if argument.startswith('--user-data-dir=')
-    ] == ['--user-data-dir=/opt/profile']
-
-
 # Sign in cleanup
 
 
-class FakeLoginDriver:
+class FakeLoginPage(FakePage):
     """Stands in for the visible login browser; it writes into the profile like Chrome does."""
 
-    def __init__(self, profile: Path, fail_on_get: bool = False) -> None:
-        self._profile = profile
-        self._fail_on_get = fail_on_get
-        self.profile_existed_at_quit: bool | None = None
+    def __init__(self, profile: Path, fail_on_navigate: bool = False) -> None:
+        super().__init__()
+        self.url = 'about:blank'
+        self.context.cookie_jar.clear()
+        self.fail_on_navigate = fail_on_navigate
         (profile / 'Local State').write_text('{}')
         (profile / 'Default').mkdir()
         (profile / 'Default' / 'Cookies').write_text('')
 
-    def get(self, _url: str) -> None:
-        if self._fail_on_get:
+    def navigate(self, url: str) -> None:
+        if self.fail_on_navigate:
             raise RuntimeError('navigation failed')
+        super().navigate(url)
 
-    def quit(self) -> None:
-        self.profile_existed_at_quit = self._profile.exists()
+
+class FakeLoginBrowser:
+    """An open_browser that records how it was launched and opens a FakeLoginPage."""
+
+    def __init__(self, fail_on_navigate: bool = False, closed: bool = False) -> None:
+        self.fail_on_navigate = fail_on_navigate
+        self.closed = closed
+        self.launches: list[dict[str, object]] = []
+        self.pages: list[FakeLoginPage] = []
+        self.profile_existed_at_close: list[bool] = []
+
+    @asynccontextmanager
+    async def open(self, **kwargs: object) -> AsyncIterator[FakeLoginPage]:
+        self.launches.append(kwargs)
+        profile = Path(str(kwargs['chrome_user_data_dir']))
+        page = FakeLoginPage(profile, self.fail_on_navigate)
+        page.closed = self.closed
+        self.pages.append(page)
+        try:
+            yield page
+        finally:
+            self.profile_existed_at_close.append(profile.exists())
 
 
 def _fake_login_browser(
-    monkeypatch: pytest.MonkeyPatch, fail_on_get: bool = False
-) -> list[FakeLoginDriver]:
-    drivers: list[FakeLoginDriver] = []
-
-    def _build(**kwargs: object) -> FakeLoginDriver:
-        driver = FakeLoginDriver(Path(str(kwargs['chrome_user_data_dir'])), fail_on_get)
-        drivers.append(driver)
-        return driver
-
-    monkeypatch.setattr(login_module, 'build_driver', _build)
-    monkeypatch.setattr(login_module, 'sleep', lambda _seconds: None)
-    monkeypatch.setattr(login_module, 'get_session_cookie', lambda _driver: None)
-    return drivers
+    monkeypatch: pytest.MonkeyPatch, fail_on_navigate: bool = False, closed: bool = False
+) -> FakeLoginBrowser:
+    browser = FakeLoginBrowser(fail_on_navigate, closed)
+    monkeypatch.setattr(login_module, 'open_browser', browser.open)
+    install_fake_clock(monkeypatch)
+    return browser
 
 
-def _wait_returning(value: str | None) -> Callable[[object, int], str | None]:
-    def _wait(_driver: object, timeout: int = 0) -> str | None:
+WaitForSession = Callable[[object, int], Coroutine[object, object, str | None]]
+
+
+def _wait_returning(value: str | None) -> WaitForSession:
+    async def _wait(_page: object, timeout: int = 0) -> str | None:
         return value
 
     return _wait
 
 
-def _wait_raising(error: BaseException) -> Callable[[object, int], str | None]:
-    def _wait(_driver: object, timeout: int = 0) -> str | None:
+def _wait_raising(error: BaseException) -> WaitForSession:
+    async def _wait(_page: object, timeout: int = 0) -> str | None:
         raise error
 
     return _wait
@@ -497,57 +464,70 @@ def test_sign_in_failing_launch_removes_created_dirs(home: Path) -> None:
     assert not (home / '.lijs').exists()
 
 
+def test_sign_in_removes_created_dirs_off_the_event_loop(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    removed_on: list[int] = []
+    remove = session_source_module.remove_created_profile_dirs
+
+    def recording_remove(created: list[Path]) -> None:
+        removed_on.append(threading.get_ident())
+        remove(created)
+
+    monkeypatch.setattr(login_module, 'remove_created_profile_dirs', recording_remove)
+
+    with pytest.raises(BrowserLaunchBlocked):
+        login_module.sign_in()
+
+    # A whole Chrome profile takes a while to delete, and the loop may be serving other tasks
+    assert removed_on
+    assert threading.get_ident() not in removed_on
+    assert not (home / '.lijs').exists()
+
+
 def test_sign_in_exception_removes_created_dirs_after_quitting(
     home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    drivers = _fake_login_browser(monkeypatch, fail_on_get=True)
+    browser = _fake_login_browser(monkeypatch, fail_on_navigate=True)
 
     with pytest.raises(RuntimeError, match='navigation failed'):
         login_module.sign_in()
 
-    assert drivers[0].profile_existed_at_quit is True
+    assert browser.profile_existed_at_close == [True]
     assert not (home / '.lijs').exists()
     assert list(home.iterdir()) == []
 
 
 def test_sign_in_timeout_removes_created_dirs(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    drivers = _fake_login_browser(monkeypatch)
+    browser = _fake_login_browser(monkeypatch)
     monkeypatch.setattr(login_module, 'wait_for_session', _wait_returning(None))
 
     assert login_module.sign_in() is None
 
-    assert drivers[0].profile_existed_at_quit is True
+    assert browser.profile_existed_at_close == [True]
     assert not (home / '.lijs').exists()
 
 
 def test_sign_in_interrupt_removes_created_dirs_and_reraises(
     home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    drivers = _fake_login_browser(monkeypatch)
+    browser = _fake_login_browser(monkeypatch)
     monkeypatch.setattr(login_module, 'wait_for_session', _wait_raising(KeyboardInterrupt()))
 
     with pytest.raises(KeyboardInterrupt):
         login_module.sign_in()
 
-    assert drivers[0].profile_existed_at_quit is True
+    assert browser.profile_existed_at_close == [True]
     assert not (home / '.lijs').exists()
 
 
 def test_sign_in_closed_browser_ends_the_wait_and_removes_created_dirs(
     home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    class ClosedBrowser(FakeLoginDriver):
-        @property
-        def window_handles(self) -> list[str]:
-            raise InvalidSessionIdException('browser has exited')
-
-    def _build(**kwargs: object) -> ClosedBrowser:
-        return ClosedBrowser(Path(str(kwargs['chrome_user_data_dir'])))
-
-    _fake_login_browser(monkeypatch)
-    monkeypatch.setattr(login_module, 'build_driver', _build)
+    browser = _fake_login_browser(monkeypatch, closed=True)
 
     assert login_module.sign_in() is None
+    assert browser.profile_existed_at_close == [True]
     assert not (home / '.lijs').exists()
 
 
@@ -573,7 +553,7 @@ def test_sign_in_never_removes_a_preexisting_profile(
     profile = tmp_path / 'existing-profile'
     profile.mkdir()
     (profile / 'Previous Session').write_text('valid')
-    drivers = _fake_login_browser(monkeypatch)
+    browser = _fake_login_browser(monkeypatch)
     if failure is None:
         monkeypatch.setattr(login_module, 'wait_for_session', _wait_returning(None))
     else:
@@ -585,7 +565,7 @@ def test_sign_in_never_removes_a_preexisting_profile(
         with pytest.raises(type(failure)):
             login_module.sign_in(profile)
 
-    assert len(drivers) == 1
+    assert len(browser.launches) == 1
     assert (profile / 'Previous Session').read_text() == 'valid'
     assert (profile / 'Local State').exists()
 
@@ -593,14 +573,23 @@ def test_sign_in_never_removes_a_preexisting_profile(
 def test_sign_in_success_keeps_the_profile(
     home: Path, default_profile: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _fake_login_browser(monkeypatch)
+    browser = _fake_login_browser(monkeypatch)
     monkeypatch.setattr(login_module, 'wait_for_session', _wait_returning('session-value'))
-    monkeypatch.setattr(login_module, 'get_cookie', lambda _driver, name: f'{name}-value')
+
+    async def _read_cookie(_page: object, name: str) -> str:
+        return f'{name}-value'
+
+    monkeypatch.setattr(login_module, 'read_cookie', _read_cookie)
 
     credentials = login_module.sign_in()
 
-    assert credentials is not None
-    assert credentials['li_at'] == 'session-value'
+    assert credentials == {
+        'li_at': 'session-value',
+        'li_rm': 'li_rm-value',
+        'bcookie': 'bcookie-value',
+    }
+    assert browser.launches[0]['headless'] is False
+    assert browser.launches[0]['chrome_user_data_dir'] == str(default_profile)
     assert (default_profile / 'Local State').exists()
     assert _mode(default_profile) == 0o700
 
@@ -686,29 +675,13 @@ def test_cli_jobs_reports_empty_default_profile(
     )
 
 
-class FakeScrapeDriver:
-    """A browser that loads every page and never holds a session."""
-
-    def get(self, _url: str) -> None:
-        return None
-
-    def quit(self) -> None:
-        return None
-
-
 @pytest.fixture
 def sessionless_browser(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(scraper_module, 'build_driver', lambda **_kwargs: FakeScrapeDriver())
-    monkeypatch.setattr(strategy_module, 'sleep', lambda _seconds: None)
-    monkeypatch.setattr(strategy_module, 'wait_for_linkedin', lambda _driver: True)
-    monkeypatch.setattr(strategy_module, 'mask_headless_user_agent', lambda _driver: None)
-    monkeypatch.setattr(strategy_module, 'get_session_cookie', lambda _driver: None)
-    monkeypatch.setattr(strategy_module, 'get_cookie', lambda _driver, _name: None)
-    monkeypatch.setattr(
-        strategy_module.AuthenticatedStrategy,
-        '_wait_for_session',
-        staticmethod(lambda _driver, timeout=0: None),
-    )
+    """A browser on LinkedIn that loads every page and never holds a session."""
+    page = FakePage()
+    page.context.cookie_jar.clear()
+    monkeypatch.setattr(scraper_module, 'open_browser', fake_browser(page))
+    install_fake_clock(monkeypatch)
 
 
 def test_profile_without_session_emits_invalid_session(
@@ -782,73 +755,59 @@ def test_cli_summary_omitted_when_quiet(
     assert 'session ' not in capsys.readouterr().err
 
 
-# Worker count
+# Constructor
 
 
-PROFILE_WORKER_WARNING = 'A Chrome profile cannot be shared by concurrent browsers'
-
-
-def test_max_workers_defaults_to_one(home: Path, cookie_pair: None) -> None:
-    assert LinkedinScraper()._pool._max_workers == 1
-
-
-def test_profile_with_default_workers_does_not_warn(
-    home: Path, caplog: pytest.LogCaptureFixture
-) -> None:
-    caplog.set_level(logging.WARNING, logger=Config.LOGGER_NAMESPACE)
-
-    scraper = LinkedinScraper()
-
-    assert scraper._pool._max_workers == 1
-    assert PROFILE_WORKER_WARNING not in caplog.text
-
-
-@pytest.mark.parametrize('chrome_user_data_dir', [None, '~/explicit'])
-def test_profile_with_explicit_workers_warns_and_runs_one(
-    chrome_user_data_dir: str | None, home: Path, caplog: pytest.LogCaptureFixture
-) -> None:
-    caplog.set_level(logging.WARNING, logger=Config.LOGGER_NAMESPACE)
-
-    scraper = LinkedinScraper(max_workers=2, chrome_user_data_dir=chrome_user_data_dir)
-
-    assert scraper._pool._max_workers == 1
-    assert PROFILE_WORKER_WARNING in caplog.text
-
-
-def test_cookie_mode_honours_explicit_workers(
-    home: Path, cookie_pair: None, caplog: pytest.LogCaptureFixture
-) -> None:
-    caplog.set_level(logging.WARNING, logger=Config.LOGGER_NAMESPACE)
-
-    scraper = LinkedinScraper(max_workers=2)
-
-    assert scraper._pool._max_workers == 2
-    assert PROFILE_WORKER_WARNING not in caplog.text
-
-
-def test_a_chrome_argument_that_is_no_string_is_refused_by_name(home: Path) -> None:
-    options = Options()
-    options.arguments.append(Path('/profile'))
-
-    with pytest.raises(TypeError, match='A Chrome argument must be a string, found'):
-        LinkedinScraper(chrome_options=options)
+@pytest.mark.parametrize(
+    'kwargs',
+    [{'max_workers': 1}, {'chrome_options': None}, {'chrome_executable_path': None}],
+)
+def test_a_removed_browser_parameter_is_refused(kwargs: dict[str, object], home: Path) -> None:
+    with pytest.raises(TypeError, match=next(iter(kwargs))):
+        LinkedinScraper(**kwargs)  # type: ignore[arg-type]  # the parameter does not exist
 
 
 def test_sign_in_keeps_the_session_when_an_optional_cookie_is_unreadable(
     home: Path, default_profile: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    class _Driver:
-        def get(self, _url: str) -> None:
-            pass
+    _fake_login_browser(monkeypatch)
+    monkeypatch.setattr(login_module, 'wait_for_session', _wait_returning('session'))
 
-        def get_cookie(self, _name: str) -> object:
-            return ['unreadable']
+    async def _read_cookie(_page: object, _name: str) -> str | None:
+        raise Error('unreadable')
 
-    monkeypatch.setattr(login_module, 'build_driver', lambda **_kwargs: _Driver())
-    monkeypatch.setattr(login_module, 'quit_driver', lambda _driver: None)
-    monkeypatch.setattr(login_module, 'sleep', lambda _seconds: None)
-    monkeypatch.setattr(login_module, 'get_session_cookie', lambda _driver: 'session')
-    monkeypatch.setattr(login_module, 'wait_for_session', lambda _driver: 'session')
+    monkeypatch.setattr(login_module, 'read_cookie', _read_cookie)
 
     assert login_module.sign_in() == {'li_at': 'session', 'li_rm': None, 'bcookie': None}
     assert default_profile.exists()
+
+
+def test_create_profile_dir_failure_keeps_what_others_put_in_a_parent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    parent = tmp_path / 'lijs'
+    profile = parent / 'chrome-profile'
+    mkdir = Path.mkdir
+
+    def _mkdir(self: Path, mode: int = 0o777) -> None:
+        if self == profile:
+            # Something else writes into the parent this call has just created
+            (parent / 'other').write_text('kept')
+            raise PermissionError(str(self))
+        mkdir(self, mode)
+
+    monkeypatch.setattr(Path, 'mkdir', _mkdir)
+
+    with pytest.raises(PermissionError):
+        create_profile_dir(profile)
+
+    assert (parent / 'other').read_text() == 'kept'
+
+
+def test_create_profile_dir_resolves_dot_dot(tmp_path: Path) -> None:
+    profile = tmp_path / 'missing' / '..' / 'profile'
+
+    created = create_profile_dir(profile)
+
+    assert created == [(tmp_path / 'profile').resolve()]
+    assert not (tmp_path / 'missing').exists()

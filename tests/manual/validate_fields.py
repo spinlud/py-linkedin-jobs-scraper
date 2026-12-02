@@ -24,7 +24,6 @@ Environment:
     LOCATION      search location, default 'United Kingdom'
 """
 
-import logging
 import os
 import re
 from urllib.parse import urlparse
@@ -33,9 +32,6 @@ from linkedin_jobs_scraper import LinkedinScraper
 from linkedin_jobs_scraper.events import EventData, Events
 from linkedin_jobs_scraper.filters import TimeFilters
 from linkedin_jobs_scraper.query import Query, QueryFilters, QueryOptions
-
-logging.getLogger('urllib3').setLevel(logging.WARNING)
-logging.getLogger('selenium').setLevel(logging.WARNING)
 
 LIMIT = int(os.environ.get('LIMIT', '30'))
 APPLY_LINK = os.environ.get('APPLY_LINK', 'false').lower() == 'true'
@@ -144,7 +140,7 @@ def violations_for(data: EventData, seen_ids: set) -> list:
     return v
 
 
-scraper = LinkedinScraper(headless=True, max_workers=1, slow_mo=0.6)
+scraper = LinkedinScraper(headless=True, slow_mo=0.6)
 scraper.on(Events.DATA, records.append)
 scraper.on(Events.METRICS, lambda metrics: metrics_seen.append(str(metrics)))
 scraper.on(Events.ERROR, lambda error: errors.append(str(error)))

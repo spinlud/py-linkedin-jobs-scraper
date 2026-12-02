@@ -3,15 +3,13 @@ are on screen, not to whichever job the panel was asked for."""
 
 from __future__ import annotations
 
-from collections.abc import Callable
-
-from selenium.webdriver.remote.webdriver import WebDriver
+import asyncio
 
 from linkedin_jobs_scraper.strategies.authenticated_strategy import AuthenticatedStrategy
-from linkedin_jobs_scraper.utils.chrome_driver import build_driver, quit_driver
+from linkedin_jobs_scraper.utils.browser import navigate, open_browser
 from linkedin_jobs_scraper.utils.constants import HOME_URL
 from linkedin_jobs_scraper.utils.job_record import RawJobDetails
-from linkedin_jobs_scraper.utils.session import set_session_cookie, wait_for_linkedin
+from linkedin_jobs_scraper.utils.session import set_session_cookie
 
 from . import pages
 from .fake_linkedin import SESSION, FakeLinkedin
@@ -20,20 +18,14 @@ SHOWN = '4438239210'
 OTHER = '4492629290'
 
 
-def read_details_on_panel_of(
-    shown: str, job_id: str, prepare: Callable[[WebDriver], None] | None = None
-) -> RawJobDetails | None:
-    driver = build_driver()
-    try:
-        driver.get(HOME_URL)
-        assert wait_for_linkedin(driver)
-        assert set_session_cookie(driver, SESSION)
-        driver.get(f'{HOME_URL.rstrip("/")}{pages.DETAILS_PATH}{shown}')
-        if prepare is not None:
-            prepare(driver)
-        return AuthenticatedStrategy._read_job_details(driver, job_id, timeout=2)
-    finally:
-        quit_driver(driver)
+def read_details_on_panel_of(shown: str, job_id: str) -> RawJobDetails | None:
+    async def run() -> RawJobDetails | None:
+        async with open_browser() as page:
+            assert await set_session_cookie(page, SESSION)
+            await navigate(page, f'{HOME_URL.rstrip("/")}{pages.DETAILS_PATH}{shown}')
+            return await AuthenticatedStrategy._read_job_details(page, job_id, timeout=2)
+
+    return asyncio.run(run())
 
 
 def test_the_details_of_the_job_on_screen_are_read(linkedin: FakeLinkedin) -> None:
@@ -50,11 +42,14 @@ def test_the_details_of_another_job_are_not_read_as_this_ones(linkedin: FakeLink
 
 
 def test_the_details_are_read_whatever_the_accounts_language(linkedin: FakeLinkedin) -> None:
-    def in_italian(driver: WebDriver) -> None:
-        html = pages.job_details(SHOWN).replace('About the job', 'Descrizione del lavoro')
-        driver.execute_script('document.body.innerHTML = arguments[0]', html)
+    async def run() -> RawJobDetails | None:
+        async with open_browser() as page:
+            await page.set_content(
+                pages.job_details(SHOWN).replace('About the job', 'Descrizione del lavoro')
+            )
+            return await AuthenticatedStrategy._read_job_details(page, SHOWN, timeout=2)
 
-    details = read_details_on_panel_of(SHOWN, SHOWN, in_italian)
+    details = asyncio.run(run())
 
     assert details is not None
     assert 'Lexroom is building the AI platform' in details['description_text']

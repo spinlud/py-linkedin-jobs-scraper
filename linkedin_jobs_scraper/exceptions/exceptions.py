@@ -12,13 +12,6 @@ class InvalidCookieException(Exception):
         super().__init__(*args)
 
 
-class ChromedriverResolutionException(Exception):
-    """Raised when Selenium Manager cannot provide a chromedriver matching the installed Chrome"""
-
-    def __init__(self, *args: object) -> None:
-        super().__init__(*args)
-
-
 class UnresolvedLocationError(ValueError):
     """Raised when a location is a name that cannot be turned into a LinkedIn geoId"""
 
@@ -29,6 +22,13 @@ class UnresolvedLocationError(ValueError):
 class LocationResolutionError(Exception):
     """Raised when a location name could not be looked up: the location picker could not be
     operated or the page holding it never rendered"""
+
+    def __init__(self, *args: object) -> None:
+        super().__init__(*args)
+
+
+class ProxyAuthenticationError(Exception):
+    """Raised when the proxy refuses the credentials it was given"""
 
     def __init__(self, *args: object) -> None:
         super().__init__(*args)

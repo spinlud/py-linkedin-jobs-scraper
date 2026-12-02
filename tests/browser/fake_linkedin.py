@@ -17,6 +17,14 @@ from . import pages
 
 SESSION = 'fake-session'
 
+# A navigation refused with an empty body, as LinkedIn throttles a fast run
+THROTTLED_PATH = '/throttled/'
+# A page whose response starts only after SLOW_DELAY seconds
+SLOW_PATH = '/slow/'
+SLOW_DELAY = 3
+# A page answering with li_at expired, as LinkedIn retires a session
+SIGN_OUT_PATH = '/signed-out/'
+
 
 class Request(NamedTuple):
     path: str
@@ -67,9 +75,18 @@ class FakeLinkedin:
     def _answer(self, handler: BaseHTTPRequestHandler) -> None:
         self.requests.append(Request(handler.path, dict(handler.headers.items())))
         status, parts = self._page(handler.path, handler.headers.get('Cookie', ''))
+        path = urlsplit(handler.path).path
 
         try:
+            if path == SLOW_PATH:
+                sleep(SLOW_DELAY)
             handler.send_response(status)
+            if path == SIGN_OUT_PATH:
+                handler.send_header(
+                    'Set-Cookie',
+                    'li_at=deleted; Domain=.www.linkedin.com; Path=/; Secure; HttpOnly; '
+                    'Expires=Thu, 01 Jan 1970 00:00:00 GMT',
+                )
             handler.send_header('Content-Type', 'text/html; charset=utf-8')
             handler.end_headers()
             for index, part in enumerate(parts):
@@ -85,8 +102,14 @@ class FakeLinkedin:
         path = urlsplit(url).path
         query = parse_qs(urlsplit(url).query)
 
-        if path == '/':
+        if path in ('/', SLOW_PATH):
             return 200, (pages.HOME,)
+
+        if path == THROTTLED_PATH:
+            return 429, ()
+
+        if path == SIGN_OUT_PATH:
+            return 200, (pages.SIGNED_OUT,)
 
         session = SimpleCookie(cookie).get('li_at')
         if session is None or session.value != SESSION:

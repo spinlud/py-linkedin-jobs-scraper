@@ -1,14 +1,11 @@
+import asyncio
 import traceback
-from collections.abc import Callable, Iterator, Sequence
-from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from collections.abc import AsyncIterator, Callable, Sequence
+from contextlib import asynccontextmanager
 from enum import Enum
-from inspect import signature
+from inspect import isawaitable, signature
 from typing import TypeAlias, TypedDict
 from urllib.parse import urlencode, urlparse
-
-from selenium.webdriver.chrome.options import Options
-from selenium.webdriver.remote.webdriver import WebDriver
 
 from .config import Config
 from .events import Events, EventSession
@@ -16,15 +13,17 @@ from .exceptions import (
     CallbackException,
     InvalidCookieException,
     LocationResolutionError,
+    ProxyAuthenticationError,
     UnresolvedLocationError,
 )
 from .filters import EMPLOYMENT_TYPE_FACET, EXPERIENCE_FACET, WORKPLACE_FACET
 from .login import ensure_session
 from .query import Location, Query, QueryFilters, QueryOptions
 from .strategies import AuthenticatedStrategy
+from .utils.browser import BrowserOptions, Page, navigate, open_browser
 from .utils.browser_errors import BROWSER_ERRORS
-from .utils.chrome_driver import build_driver, quit_driver
 from .utils.constants import HOME_URL, JOBS_SEARCH_RESULTS_URL
+from .utils.event_loop import require_no_running_loop
 from .utils.location_picker import is_worldwide
 from .utils.logger import debug, error, info, warn
 from .utils.pacing import MIN_SLOW_MO, PACING_CEILING_FACTOR, PACING_CEILING_LIMIT, Pacer
@@ -38,7 +37,8 @@ from .utils.session_source import (
 )
 from .utils.url import get_job_id, get_query_params
 
-# The arity depends on the event, and is checked when a callback is registered
+# The arity depends on the event, and is checked when a callback is registered. A callback
+# that returns an awaitable, a coroutine function among them, is awaited.
 Callback: TypeAlias = Callable[..., object]  # type: ignore[explicit-any]  # no one signature
 
 
@@ -49,14 +49,13 @@ class Listener(TypedDict):
 
 class LinkedinScraper:
     """
+    The queries of a run are scraped one after another, each in a browser of its own. run() and
+    scrape_job() block until they are done; run_async() and scrape_job_async() are the same
+    work, for callers already inside an event loop. A callback may be a plain function or a
+    coroutine function; the run waits for it either way, so a slow callback slows the run.
+
     Args:
-        chrome_options (selenium.webdriver.chrome.options.Options): Options to be passed to the Chrome driver.
-            If None, default options will be used.
-        headless (bool): Overrides headless mode only if chrome_options is None. If chrome_options is passed in
-            the constructor, this flag is ignored.
-        max_workers (int): Number of threads spawned to execute concurrent queries, 1 by default. Each thread
-            will use a different Chrome driver instance. Forced back to 1, with a warning, whenever the run uses
-            a Chrome profile passed as chrome_user_data_dir or the default one.
+        headless (bool): Run Chrome without a window.
         slow_mo (float): Seconds slept between jobs, to avoid 429 (Too many requests) errors. It is the
             floor on that sleep, so the fastest the run will ever go rather than the pace it keeps:
             unless adaptive_slow_mo is off, a run that gets throttled paces itself above this number
@@ -65,11 +64,11 @@ class LinkedinScraper:
         adaptive_slow_mo (bool): Let the run find its own pace between slow_mo and
             min(10, slow_mo * 10), doubling it on every 429 LinkedIn answers and easing it back after
             a run of jobs nobody refused. Off makes slow_mo a fixed delay again.
-        page_load_timeout (int): Page load timeout.
+        page_load_timeout (float): Seconds a navigation may take to get a response.
         chrome_user_data_dir (str): Path to a Chrome profile directory kept across runs; ~ is expanded. The
             session it holds takes precedence over LI_AT_COOKIE, which makes the scraper survive a revoked cookie
-            without any manual step. Only one live browser can use a profile at a time. When it is None and the
-            caller's chrome_options carry no --user-data-dir, the session comes from the cookies in the
+            without any manual step. Only one live browser can use a profile at a time. When it is None, the
+            session comes from the cookies in the
             environment (LI_RM_COOKIE with LI_BCOOKIE, or LI_AT_COOKIE), or, when there are none, from the default
             profile ~/.lijs/chrome-profile (linkedin_jobs_scraper.login.sign_in creates it). A profile that is
             missing, empty or without a usable session makes the run emit INVALID_SESSION and raise
@@ -78,38 +77,36 @@ class LinkedinScraper:
             before the scrape starts. Requires the run to use a profile, chrome_user_data_dir or the default one,
             a display and somebody to type a password: it opens a visible browser and waits for it, so it is off
             by default and must stay off wherever nobody is watching, a CI job or a server.
+        chrome_path (str): The Chrome binary to drive; ~ is expanded. None drives the installed Google Chrome.
+        chrome_args (list[str]): Chrome command line flags, passed after the package's own, which always stay:
+            Chrome keeps the last value of a repeated flag, so one that repeats a default overrides it: a
+            --disable-features replaces the package's whole list. Chrome runs sandboxed except as root on
+            Linux; --no-sandbox turns the sandbox off where it cannot start.
+            --user-data-dir, --headless, --user-agent, --proxy-server and --lang raise ValueError: use
+            chrome_user_data_dir, headless and proxy instead; the User-Agent is masked by the package and
+            the selectors match English text. So do --enable-automation, --disable-blink-features,
+            --password-store, --remote-debugging-port, --remote-debugging-address and
+            --remote-debugging-pipe, which would show the browser is automated or lock the profile's
+            cookies away. A flag is refused after one dash or two and in any case.
+        proxy (str): One proxy for the whole scraper, as a URL such as http://user:pass@host:8080, with the
+            credentials percent-encoded. A SOCKS proxy cannot carry credentials. The credentials are never
+            logged; a proxy that refuses them raises ProxyAuthenticationError.
     """
 
     def __init__(
         self,
-        chrome_executable_path: str | None = None,
-        chrome_binary_location: str | None = None,
-        chrome_options: Options | None = None,
         headless: bool = True,
-        max_workers: int = 1,
         slow_mo: float = 0.8,
         adaptive_slow_mo: bool = True,
         page_load_timeout: float = 20,
         chrome_user_data_dir: str | None = None,
         interactive_login: bool = False,
+        chrome_path: str | None = None,
+        chrome_args: list[str] | None = None,
+        proxy: str | None = None,
     ):
 
         # Input validation
-        if chrome_executable_path is not None and not isinstance(chrome_executable_path, str):
-            raise ValueError('Input parameter chrome_executable_path must be of type str')
-
-        if chrome_binary_location is not None and not isinstance(chrome_binary_location, str):
-            raise ValueError('Input parameter chrome_binary_location must be of type str')
-
-        if chrome_options is not None and not isinstance(chrome_options, Options):
-            raise ValueError(
-                'Input parameter chrome_options must be instance of class '
-                'selenium.webdriver.chrome.options.Options'
-            )
-
-        if not isinstance(max_workers, int) or max_workers < 1:
-            raise ValueError('Input parameter max_workers must be a positive integer')
-
         if (
             not isinstance(slow_mo, int) and not isinstance(slow_mo, float)
         ) or slow_mo < MIN_SLOW_MO:
@@ -118,6 +115,9 @@ class LinkedinScraper:
                 f'{MIN_SLOW_MO}: LinkedIn answers a run that asks for pages faster than '
                 f'that with HTTP 429, and no pacing can make up for it'
             )
+
+        if not isinstance(headless, bool):
+            raise ValueError('Input parameter headless must be of type bool')
 
         if not isinstance(adaptive_slow_mo, bool):
             raise ValueError('Input parameter adaptive_slow_mo must be of type bool')
@@ -128,7 +128,9 @@ class LinkedinScraper:
         if not isinstance(interactive_login, bool):
             raise ValueError('Input parameter interactive_login must be of type bool')
 
-        session_source = resolve_session_source(chrome_user_data_dir, chrome_options)
+        browser_options = BrowserOptions.create(chrome_path, chrome_args, proxy)
+
+        session_source = resolve_session_source(chrome_user_data_dir)
 
         if interactive_login and not session_source.is_persistent_profile:
             raise ValueError(
@@ -137,9 +139,6 @@ class LinkedinScraper:
                 'worth doing into a profile that outlives the run'
             )
 
-        self.chrome_executable_path = chrome_executable_path
-        self.chrome_binary_location = chrome_binary_location
-        self.chrome_options = chrome_options
         self.headless = headless
         self.slow_mo = slow_mo
         self.adaptive_slow_mo = adaptive_slow_mo
@@ -151,10 +150,11 @@ class LinkedinScraper:
             else None
         )
         self.interactive_login = interactive_login
+        self.browser_options = browser_options
 
-        # One pacer for the whole scraper, not one per query thread: LinkedIn enforces its
-        # limit per account, so a refusal one worker meets is a reason for all of them to
-        # slow down. It stays at slow_mo when the caller opted out of adapting.
+        # One pacer for the whole scraper, not one per query: LinkedIn enforces its limit per
+        # account, so a refusal one query meets is a reason for the next to start slower. It
+        # stays at slow_mo when the caller opted out of adapting.
         self.pacer = Pacer(
             floor=slow_mo,
             ceiling=min(PACING_CEILING_LIMIT, slow_mo * PACING_CEILING_FACTOR)
@@ -162,11 +162,6 @@ class LinkedinScraper:
             else slow_mo,
         )
 
-        if self.chrome_user_data_dir and max_workers > 1:
-            warn('A Chrome profile cannot be shared by concurrent browsers, running one worker')
-            max_workers = 1
-
-        self._pool = ThreadPoolExecutor(max_workers=max_workers)
         self._emitter: dict[Events, list[Listener]] = {
             Events.DATA: [],
             Events.ERROR: [],
@@ -181,7 +176,7 @@ class LinkedinScraper:
         # Every run authenticates, so there is one strategy and it is built unconditionally.
         # Whether the chosen source actually holds a session is only known once a browser is
         # open, which is where AuthenticatedStrategy._authenticate says what is missing.
-        self._strategy = AuthenticatedStrategy(self)
+        self._strategy = AuthenticatedStrategy(self, self._emit)
 
     @staticmethod
     def _workplace_hint(location: str) -> str:
@@ -296,32 +291,32 @@ class LinkedinScraper:
         parsed = parsed._replace(query=urlencode(params))
         return parsed.geturl()
 
-    def _emit_refreshed_session(self, driver: WebDriver) -> None:
+    async def _emit_refreshed_session(self, page: Page) -> None:
         """
         Report the session cookie when it no longer matches the one supplied
 
-        :param driver: WebDriver
+        :param page: Page
         :return: None
         """
 
-        # The jar the driver exposes belongs to the page on screen, so a run that ended on an
-        # error page reports no session at all - which is exactly the run whose caller most
-        # needs the session that was issued along the way
-        if not is_on_linkedin(driver):
+        # The cookies are read as the document on screen would be sent them, so a run that
+        # ended on an error page reports no session at all - which is exactly the run whose
+        # caller most needs the session that was issued along the way
+        if not await is_on_linkedin(page):
             try:
-                driver.get(HOME_URL)
+                await navigate(page, HOME_URL)
             except BROWSER_ERRORS:
                 return
 
-            if not wait_for_linkedin(driver):
+            if not await wait_for_linkedin(page):
                 return
 
-        li_at = get_session_cookie(driver)
+        li_at = await get_session_cookie(page)
 
         if li_at and li_at != Config.LI_AT_COOKIE:
-            self.emit(Events.SESSION_REFRESHED, EventSession(li_at=li_at))
+            await self._emit(Events.SESSION_REFRESHED, EventSession(li_at=li_at))
 
-    def _prepare_session(self) -> None:
+    async def _prepare_session(self) -> None:
         """
         Report the session source and make sure it can be used, before any browser opens
 
@@ -338,8 +333,8 @@ class LinkedinScraper:
 
         info(self.session_source.describe())
 
-        if self.interactive_login and not ensure_session(
-            self.chrome_user_data_dir, self.chrome_executable_path, self.chrome_binary_location
+        if self.interactive_login and not await ensure_session(
+            self.chrome_user_data_dir, self.browser_options
         ):
             raise RuntimeError(
                 'Interactive login did not establish a session, nothing to scrape with'
@@ -352,41 +347,26 @@ class LinkedinScraper:
             and not has_cookie_credentials()
             and (not profile.is_dir() or is_empty_dir(profile))
         ):
-            self.emit(Events.INVALID_SESSION)
+            await self._emit(Events.INVALID_SESSION)
             raise InvalidCookieException(missing_session_message(profile))
 
-    @contextmanager
-    def _browser(self, tag: str) -> Iterator[WebDriver]:
+    @asynccontextmanager
+    async def _browser(self) -> AsyncIterator[Page]:
         """
         Open a browser, and close it however its use ends
-        :param tag: str
-        :return: the browser's driver
+        :return: the browser's page
         """
 
-        driver = build_driver(
-            executable_path=self.chrome_executable_path,
-            binary_location=self.chrome_binary_location,
-            options=self.chrome_options,
+        async with open_browser(
             headless=self.headless,
             chrome_user_data_dir=self.chrome_user_data_dir,
             timeout=self.page_load_timeout,
-        )
+            options=self.browser_options,
+        ) as page:
+            yield page
 
-        try:
-            yield driver
-        except BaseException:
-            debug(tag, 'Closing driver')
-            try:
-                quit_driver(driver)
-            # ruff: ignore[BLE001] a failure to close must not replace the one on its way out
-            except Exception:
-                pass
-            raise
-        debug(tag, 'Closing driver')
-        quit_driver(driver)
-
-    @contextmanager
-    def _failures_reported(self, tag: str) -> Iterator[None]:
+    @asynccontextmanager
+    async def _failures_reported(self, tag: str) -> AsyncIterator[None]:
         """
         Turn a failure into an ERROR event, except for those meant for the caller
         :param tag: str
@@ -395,17 +375,17 @@ class LinkedinScraper:
 
         try:
             yield
-        except (CallbackException, InvalidCookieException) as e:
+        except (CallbackException, InvalidCookieException, ProxyAuthenticationError) as e:
             error(tag, e)
             raise
         # ruff: ignore[BLE001] whatever else a query or a single job fails on is an ERROR event
         except Exception as e:
             error(tag, e)
-            self.emit(Events.ERROR, str(e) + '\n' + traceback.format_exc())
+            await self._emit(Events.ERROR, str(e) + '\n' + traceback.format_exc())
 
-    def _run(self, query: Query) -> None:
+    async def _run(self, query: Query) -> None:
         """
-        Run query in a new thread for each location
+        Run a query in a browser of its own, one location after another
         :param query: Query
         :return: None
         """
@@ -414,7 +394,7 @@ class LinkedinScraper:
 
         info('Starting new query', str(query))
 
-        with self._failures_reported(tag), self._browser(tag) as driver:
+        async with self._failures_reported(tag), self._browser() as page:
             # One browser serves every location of the query: each new browser means
             # another session establishment for LinkedIn to look at
             locations, page_offset = query.options.locations, query.options.page_offset
@@ -441,7 +421,7 @@ class LinkedinScraper:
                     assert isinstance(location, str)  # a Location carries its geoId
                     # A name is turned into a geoId through the page's location picker
                     try:
-                        picked = self._strategy.resolve_location(driver, tag, location)
+                        picked = await self._strategy.resolve_location(page, tag, location)
                     except LocationResolutionError as e:
                         warn(tag, f'Could not resolve location {location!r}, skip', e)
                         continue
@@ -458,8 +438,8 @@ class LinkedinScraper:
                     expected_location = picked.label
 
                 # Run strategy
-                self._strategy.run(
-                    driver,
+                await self._strategy.run(
+                    page,
                     search_url,
                     query,
                     location_label,
@@ -467,12 +447,12 @@ class LinkedinScraper:
                     expected_location,
                 )
 
-            self._emit_refreshed_session(driver)
+            await self._emit_refreshed_session(page)
 
         # Emit END event
-        self.emit(Events.END)
+        await self._emit(Events.END)
 
-    def scrape_job(self, url_or_id: str, apply_link: bool = False) -> None:
+    async def scrape_job_async(self, url_or_id: str, apply_link: bool = False) -> None:
         """
         Scrape a single job by its url or id, bypassing search and pagination
         :param url_or_id: a numeric id, a '/jobs/view/<id>' url or a '?currentJobId=<id>' url
@@ -485,15 +465,29 @@ class LinkedinScraper:
 
         info('Starting single job scrape', job_id)
 
-        self._prepare_session()
+        await self._prepare_session()
 
-        with self._failures_reported(tag), self._browser(tag) as driver:
-            self._strategy.scrape_job(driver, job_id, apply_link)
-            self._emit_refreshed_session(driver)
+        async with self._failures_reported(tag), self._browser() as page:
+            await self._strategy.scrape_job(page, job_id, apply_link)
+            await self._emit_refreshed_session(page)
 
-    def run(self, queries: Query | list[Query], options: QueryOptions | None = None) -> None:
+    def scrape_job(self, url_or_id: str, apply_link: bool = False) -> None:
         """
-        Run a query or a list of queries
+        Scrape a single job by its url or id, blocking until it is done
+        :param url_or_id: a numeric id, a '/jobs/view/<id>' url or a '?currentJobId=<id>' url
+        :param apply_link: bool
+        :return: None
+        :raises RuntimeError: when called inside a running event loop
+        """
+
+        require_no_running_loop('scrape_job', 'scrape_job_async')
+        asyncio.run(self.scrape_job_async(url_or_id, apply_link))
+
+    async def run_async(
+        self, queries: Query | list[Query], options: QueryOptions | None = None
+    ) -> None:
+        """
+        Run a query or a list of queries, one after another
         :param queries: Query | list[Query]
         :param options: QueryOptions | None
         :return: None
@@ -526,10 +520,22 @@ class LinkedinScraper:
         for query in queries:
             query.merge_options(global_options)
 
-        self._prepare_session()
+        await self._prepare_session()
 
-        futures = [self._pool.submit(self._run, query) for query in queries]
-        [f.result() for f in futures]  # Necessary also to get exceptions from futures
+        for query in queries:
+            await self._run(query)
+
+    def run(self, queries: Query | list[Query], options: QueryOptions | None = None) -> None:
+        """
+        Run a query or a list of queries, blocking until they are done
+        :param queries: Query | list[Query]
+        :param options: QueryOptions | None
+        :return: None
+        :raises RuntimeError: when called inside a running event loop
+        """
+
+        require_no_running_loop('run', 'run_async')
+        asyncio.run(self.run_async(queries, options))
 
     def on(self, event: Events, cb: Callback, once: bool = False) -> None:
         """
@@ -558,8 +564,12 @@ class LinkedinScraper:
         else:
             allowed_params = 0
 
-        if len(signature(cb).parameters) != allowed_params:
-            raise ValueError(f'Callback for event {event} must have {allowed_params} arguments')
+        try:
+            signature(cb).bind(*([None] * allowed_params))
+        except TypeError as e:
+            raise ValueError(
+                f'Callback for event {event} must accept {allowed_params} argument(s): {e}'
+            ) from e
 
         self._emitter[event].append({'cb': cb, 'once': once})
 
@@ -573,26 +583,28 @@ class LinkedinScraper:
 
         self.on(event, cb, once=True)
 
-    def emit(self, event: Events, *args: object) -> None:
+    async def _emit(self, event: Events, *args: object) -> None:
         """
-        Execute callbacks for the given event
+        Run the callbacks for the given event, awaiting those that return an awaitable
         :param event: Events
         :param args: object
         :return: None
         """
 
-        if not isinstance(event, Events):
-            raise ValueError('Event must be an instance of enum class Events')
-
-        for listener in self._emitter[event]:
+        # The callbacks registered when the event happened, less those a callback removes; a
+        # 'once' callback is removed before it runs, so it never runs twice
+        for listener in list(self._emitter[event]):
+            if not any(e is listener for e in self._emitter[event]):
+                continue
+            if listener['once']:
+                self._emitter[event] = [e for e in self._emitter[event] if e is not listener]
             try:
-                listener['cb'](*args)
+                result = listener['cb'](*args)
+                if isawaitable(result):
+                    await result
             except Exception as e:
                 # Whatever a callback raises is the caller's own failure
                 raise CallbackException(str(e) + '\n' + traceback.format_exc()) from e
-
-        # Remove 'once' callbacks
-        self._emitter[event] = [e for e in self._emitter[event] if not e['once']]
 
     def remove_listener(self, event: Events, cb: Callback) -> bool:
         """
