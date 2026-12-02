@@ -11,7 +11,9 @@ Notable releases of `linkedin-jobs-scraper` are recorded here, in the format of
 - A callback can be a coroutine function; the run awaits it before going on.
 - `chrome_path` and `chrome_args` parameters of `LinkedinScraper`, and `--chrome-path` on the CLI.
   `chrome_args` are appended to the package's flags; `--user-data-dir`, `--headless`,
-  `--user-agent`, `--proxy-server` and `--lang` raise `ValueError`.
+  `--user-agent`, `--proxy-server`, `--lang`, `--enable-automation`, `--disable-blink-features`,
+  `--password-store`, `--remote-debugging-port`, `--remote-debugging-address` and
+  `--remote-debugging-pipe` raise `ValueError`, with one dash or two and in any case.
 - A `proxy` URL parameter of `LinkedinScraper` and `sign_in`, and `--proxy` with `LI_PROXY` as its
   fallback on the CLI. Its credentials are never printed; a proxy that refuses them raises
   `ProxyAuthenticationError`.
@@ -21,6 +23,7 @@ Notable releases of `linkedin-jobs-scraper` are recorded here, in the format of
 - The installed Google Chrome is driven through Patchright instead of Selenium and chromedriver:
   no driver is resolved or downloaded, and Chromium is not supported.
 - `run` and `scrape_job` raise `RuntimeError` when called inside a running event loop.
+- `LinkedinScraper` raises `ValueError` for a `headless` that is not a bool.
 - The queries of a run go one after another, each in its own browser.
 - `has_credentials` and `ensure_session` of `linkedin_jobs_scraper.login` are coroutines.
 - Chrome starts sandboxed, except as root on Linux: in a container where the sandbox cannot start

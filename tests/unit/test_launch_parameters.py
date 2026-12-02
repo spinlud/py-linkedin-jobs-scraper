@@ -103,6 +103,12 @@ def test_the_selenium_parameters_are_gone(name: str) -> None:
         LinkedinScraper(**{name: 'x'})  # type: ignore[arg-type]  # a parameter that is gone
 
 
+@pytest.mark.parametrize('headless', [None, 'false', 0])
+def test_the_scraper_refuses_a_headless_that_is_not_a_bool(headless: object) -> None:
+    with pytest.raises(ValueError, match='headless'):
+        LinkedinScraper(headless=headless)  # type: ignore[arg-type]  # not a bool
+
+
 def test_the_scraper_refuses_a_flag_it_sets_itself() -> None:
     with pytest.raises(ValueError, match='--user-agent'):
         LinkedinScraper(chrome_args=['--user-agent=Mozilla/5.0'])
