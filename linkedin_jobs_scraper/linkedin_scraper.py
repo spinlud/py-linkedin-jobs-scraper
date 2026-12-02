@@ -558,8 +558,12 @@ class LinkedinScraper:
         else:
             allowed_params = 0
 
-        if len(signature(cb).parameters) != allowed_params:
-            raise ValueError(f'Callback for event {event} must have {allowed_params} arguments')
+        try:
+            signature(cb).bind(*([None] * allowed_params))
+        except TypeError as e:
+            raise ValueError(
+                f'Callback for event {event} must accept {allowed_params} argument(s): {e}'
+            ) from e
 
         self._emitter[event].append({'cb': cb, 'once': once})
 
@@ -581,7 +585,13 @@ class LinkedinScraper:
         :return: None
         """
 
-        for listener in self._emitter[event]:
+        # The callbacks registered when the event happened, less those a callback removes; a
+        # 'once' callback is removed before it runs, so it never runs twice
+        for listener in list(self._emitter[event]):
+            if not any(e is listener for e in self._emitter[event]):
+                continue
+            if listener['once']:
+                self._emitter[event] = [e for e in self._emitter[event] if e is not listener]
             try:
                 result = listener['cb'](*args)
                 if isawaitable(result):
@@ -589,9 +599,6 @@ class LinkedinScraper:
             except Exception as e:
                 # Whatever a callback raises is the caller's own failure
                 raise CallbackException(str(e) + '\n' + traceback.format_exc()) from e
-
-        # Remove 'once' callbacks
-        self._emitter[event] = [e for e in self._emitter[event] if not e['once']]
 
     def remove_listener(self, event: Events, cb: Callback) -> bool:
         """

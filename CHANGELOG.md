@@ -48,6 +48,16 @@ Notable releases of `linkedin-jobs-scraper` are recorded here, in the format of
   is reported as unreadable instead of as no jobs found.
 - A location control that paints after the cards, or cookies that cannot be read, are no longer
   taken for a wrong location or a lost session.
+- A browser that exits mid-query ends that query with an `ERROR` event, instead of waiting out
+  every remaining job and ending as if the search were done; the next query opens a new browser.
+- Location suggestions that could never be read skip the location as unresolved, instead of
+  being remembered for the rest of the process as a name LinkedIn does not know.
+- Ctrl-C while the headless User-Agent is probed reaches the caller even when the probe's browser
+  then fails to close, and Ctrl-C in a callback no longer asks the page for one more reading.
+- `on` accepts any callback that can be called with the event's arguments, such as one with
+  parameters of its own defaults, and refuses one with keyword-only parameters. A `once`
+  callback runs once even when a later callback raises, and a callback added or removed by
+  another takes effect from the next event.
 
 ### Migrating from 9.x
 
