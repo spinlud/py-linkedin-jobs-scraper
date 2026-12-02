@@ -81,8 +81,6 @@ max-complexity = 15
 [tool.mypy]
 python_version = "3.10"
 files = ["linkedin_jobs_scraper", "tests", "examples"]
-# Selenium drives the browser tests, and the package does not install it
-exclude = ['^tests/browser/']
 strict = true
 warn_unreachable = true
 disallow_any_explicit = true
