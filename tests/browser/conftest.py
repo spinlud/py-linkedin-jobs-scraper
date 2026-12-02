@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 import pytest
-from patchright.async_api import Browser, BrowserContext, BrowserType
+from patchright.async_api import Browser, BrowserContext, BrowserType, ProxySettings
 
 from linkedin_jobs_scraper.config import Config
 from linkedin_jobs_scraper.strategies import authenticated_strategy
@@ -26,10 +26,13 @@ TEST_TIMEOUT = 30
 
 
 class Launch(NamedTuple):
-    """A browser the package started, and the arguments it asked for, the block not included."""
+    """A browser the package started, the arguments it asked for, the block not included, and
+    the binary and proxy it asked for."""
 
     browser: Browser | BrowserContext
     requested_arguments: list[str]
+    executable_path: str | Path | None = None
+    proxy: ProxySettings | None = None
 
 
 def block_browsers(
@@ -63,21 +66,26 @@ def block_browsers(
 
         loop.call_later(closes_at - time.monotonic(), close)
 
-    def recorded(browser: Browser | BrowserContext, args: Sequence[str] | None) -> None:
-        launches.append(Launch(browser, list(args or [])))
-        close_on_time(browser)
+    def recorded(launched: Launch) -> None:
+        launches.append(launched)
+        close_on_time(launched.browser)
 
     async def blocked_launch(
         self: BrowserType,
         *,
         channel: str | None = None,
+        executable_path: str | Path | None = None,
         headless: bool | None = None,
         args: Sequence[str] | None = None,
     ) -> Browser:
         browser = await launch(
-            self, channel=channel, headless=headless, args=[*(args or []), *block_arguments(port)]
+            self,
+            channel=channel,
+            executable_path=executable_path,
+            headless=headless,
+            args=[*(args or []), *block_arguments(port)],
         )
-        recorded(browser, args)
+        recorded(Launch(browser, list(args or []), executable_path))
         return browser
 
     async def blocked_launch_persistent_context(
@@ -85,19 +93,29 @@ def block_browsers(
         user_data_dir: str | Path,
         *,
         channel: str | None = None,
+        executable_path: str | Path | None = None,
         headless: bool | None = None,
         no_viewport: bool | None = None,
+        accept_downloads: bool | None = None,
+        chromium_sandbox: bool | None = None,
+        ignore_default_args: bool | Sequence[str] | None = None,
         args: Sequence[str] | None = None,
+        proxy: ProxySettings | None = None,
     ) -> BrowserContext:
         context = await launch_persistent_context(
             self,
             user_data_dir,
             channel=channel,
+            executable_path=executable_path,
             headless=headless,
             no_viewport=no_viewport,
-            args=[*(args or []), *block_arguments(port)],
+            accept_downloads=accept_downloads,
+            chromium_sandbox=chromium_sandbox,
+            ignore_default_args=ignore_default_args,
+            args=[*(args or []), *block_arguments(port, proxy)],
+            proxy=proxy,
         )
-        recorded(context, args)
+        recorded(Launch(context, list(args or []), executable_path, proxy))
         return context
 
     monkeypatch.setattr(BrowserType, 'launch', blocked_launch)
@@ -139,8 +157,7 @@ def linkedin(certificate: Path) -> Iterator[FakeLinkedin]:
 def launches(
     monkeypatch: pytest.MonkeyPatch, linkedin: FakeLinkedin, tmp_path: Path
 ) -> Iterator[list[Launch]]:
-    monkeypatch.setattr(browser_module, '_masked_user_agent', None)
-    monkeypatch.setattr(browser_module, '_is_user_agent_resolved', False)
+    monkeypatch.setattr(browser_module, '_masked_user_agents', {})
     # With a cookie Chrome gets a profile of its own, deleted when it closes
     monkeypatch.setattr(Config, 'LI_AT_COOKIE', SESSION)
     monkeypatch.setattr(Config, 'LI_RM_COOKIE', None)

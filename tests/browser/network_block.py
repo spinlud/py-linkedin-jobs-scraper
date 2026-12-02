@@ -1,23 +1,40 @@
 from __future__ import annotations
 
 import asyncio
+from urllib.parse import urlsplit
 
-from patchright.async_api import Error, Page
+from patchright.async_api import Error, Page, ProxySettings
 
 from linkedin_jobs_scraper.utils.browser import open_browser
 from linkedin_jobs_scraper.utils.constants import HOME_URL
 from linkedin_jobs_scraper.utils.page_script import Deadline, run_script
 
 from .fake_linkedin import FakeLinkedin
+from .fake_proxy import PROXY_HOST
 from .pages import HOME_TEXT
 
+# Another site the fake answers for, to frame LinkedIn from
+THIRD_PARTY_HOST = 'third-party.test'
 
-def block_arguments(port: int) -> tuple[str, ...]:
-    """LinkedIn is the local server on that port, whose self-signed certificate is accepted as
-    any certificate is. Every other host is unknown, and no proxy is asked for it instead."""
+
+def block_arguments(port: int, proxy: ProxySettings | None = None) -> tuple[str, ...]:
+    """LinkedIn, and a site that frames it, are the local server on that port, whose self-signed certificate is accepted as
+    any certificate is. Every other host is unknown, and no proxy is asked for it instead.
+
+    A browser given a proxy resolves no host but the proxy's, which must be the fake proxy: it
+    is the one host that resolves, to this machine, and it tunnels every request to LinkedIn."""
+    if proxy is None:
+        return (
+            f'--host-resolver-rules=MAP www.linkedin.com:443 127.0.0.1:{port},'
+            f'MAP {THIRD_PARTY_HOST}:443 127.0.0.1:{port},MAP * ^NOTFOUND',
+            '--no-proxy-server',
+            '--ignore-certificate-errors',
+        )
+    host = urlsplit(proxy['server']).hostname
+    if host != PROXY_HOST:
+        raise AssertionError(f'a browser was given a proxy other than the fake one: {host}')
     return (
-        f'--host-resolver-rules=MAP www.linkedin.com:443 127.0.0.1:{port},MAP * ^NOTFOUND',
-        '--no-proxy-server',
+        f'--host-resolver-rules=MAP {PROXY_HOST} 127.0.0.1,MAP * ^NOTFOUND',
         '--ignore-certificate-errors',
     )
 

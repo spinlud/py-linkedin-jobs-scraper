@@ -6,7 +6,7 @@ sign_in is replaced with a stub: no network, no browser, no credentials.
 from __future__ import annotations
 
 import importlib
-from collections.abc import Callable
+from typing import Protocol
 
 import pytest
 
@@ -20,8 +20,12 @@ PROFILE = '/home/user/.linkedin-jobs-scraper'
 LAUNCH_MESSAGE = "Chromium distribution 'chrome' is not found at /opt/google/chrome/chrome"
 
 
-def _raise(error: Exception) -> Callable[[object], None]:
-    def _sign_in(_profile: object) -> None:
+class SignIn(Protocol):
+    def __call__(self, _profile: object, **_options: object) -> None: ...
+
+
+def _raise(error: Exception) -> SignIn:
+    def _sign_in(_profile: object, **_options: object) -> None:
         raise error
 
     return _sign_in

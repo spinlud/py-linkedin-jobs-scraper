@@ -10,6 +10,7 @@ from ..config import Config
 from ..exceptions import InvalidCookieException
 from ..linkedin_scraper import LinkedinScraper
 from ..login import LOGIN_TIMEOUT, print_credentials, sign_in
+from ..utils.browser import parse_proxy
 from ..utils.browser_errors import BROWSER_ERRORS
 from ..utils.session_source import display_path, resolve_login_profile
 from .args import CliConfig, parse_args
@@ -72,12 +73,20 @@ def _run_login(config: CliConfig) -> int:
 
     profile = resolve_login_profile(config.chrome_user_data_dir)
 
+    try:
+        proxy_server = parse_proxy(config.proxy)['server'] if config.proxy else None
+    except ValueError as error:
+        print(f'error: {error}', file=sys.stderr, flush=True)
+        return 1
+
     print(f'Chrome profile: {display_path(profile)}')
+    if proxy_server:
+        print(f'Proxy: {proxy_server}')
     print(colorizer.dim('A browser window will open. Sign in there, ticking "Keep me logged in".'))
     print(colorizer.dim(f'Waiting up to {LOGIN_TIMEOUT}s for the session to be established...'))
 
     try:
-        credentials = sign_in(profile)
+        credentials = sign_in(profile, chrome_path=config.chrome_path, proxy=config.proxy)
     except BROWSER_ERRORS as error:
         # Chrome that is not installed, or that could not start. Patchright follows the first
         # line with a log and a banner; an error with no message is named by its repr

@@ -13,13 +13,14 @@ from .exceptions import (
     CallbackException,
     InvalidCookieException,
     LocationResolutionError,
+    ProxyAuthenticationError,
     UnresolvedLocationError,
 )
 from .filters import EMPLOYMENT_TYPE_FACET, EXPERIENCE_FACET, WORKPLACE_FACET
 from .login import ensure_session
 from .query import Location, Query, QueryFilters, QueryOptions
 from .strategies import AuthenticatedStrategy
-from .utils.browser import Page, navigate, open_browser
+from .utils.browser import BrowserOptions, Page, navigate, open_browser
 from .utils.browser_errors import BROWSER_ERRORS
 from .utils.constants import HOME_URL, JOBS_SEARCH_RESULTS_URL
 from .utils.event_loop import require_no_running_loop
@@ -76,6 +77,15 @@ class LinkedinScraper:
             before the scrape starts. Requires the run to use a profile, chrome_user_data_dir or the default one,
             a display and somebody to type a password: it opens a visible browser and waits for it, so it is off
             by default and must stay off wherever nobody is watching, a CI job or a server.
+        chrome_path (str): The Chrome binary to drive; ~ is expanded. None drives the installed Google Chrome.
+        chrome_args (list[str]): Chrome command line flags, passed after the package's own, which always stay:
+            Chrome keeps the last value of a repeated flag, so one that repeats a default overrides it.
+            --user-data-dir, --headless, --user-agent, --proxy-server and --lang raise ValueError: use
+            chrome_user_data_dir, headless and proxy instead; the User-Agent is masked by the package and
+            the selectors match English text.
+        proxy (str): One proxy for the whole scraper, as a URL such as http://user:pass@host:8080, with the
+            credentials percent-encoded. A SOCKS proxy cannot carry credentials. The credentials are never
+            logged; a proxy that refuses them raises ProxyAuthenticationError.
     """
 
     def __init__(
@@ -86,6 +96,9 @@ class LinkedinScraper:
         page_load_timeout: float = 20,
         chrome_user_data_dir: str | None = None,
         interactive_login: bool = False,
+        chrome_path: str | None = None,
+        chrome_args: list[str] | None = None,
+        proxy: str | None = None,
     ):
 
         # Input validation
@@ -107,6 +120,8 @@ class LinkedinScraper:
         if not isinstance(interactive_login, bool):
             raise ValueError('Input parameter interactive_login must be of type bool')
 
+        browser_options = BrowserOptions.create(chrome_path, chrome_args, proxy)
+
         session_source = resolve_session_source(chrome_user_data_dir)
 
         if interactive_login and not session_source.is_persistent_profile:
@@ -127,6 +142,7 @@ class LinkedinScraper:
             else None
         )
         self.interactive_login = interactive_login
+        self.browser_options = browser_options
 
         # One pacer for the whole scraper, not one per query: LinkedIn enforces its limit per
         # account, so a refusal one query meets is a reason for the next to start slower. It
@@ -309,7 +325,9 @@ class LinkedinScraper:
 
         info(self.session_source.describe())
 
-        if self.interactive_login and not await ensure_session(self.chrome_user_data_dir):
+        if self.interactive_login and not await ensure_session(
+            self.chrome_user_data_dir, self.browser_options
+        ):
             raise RuntimeError(
                 'Interactive login did not establish a session, nothing to scrape with'
             )
@@ -335,6 +353,7 @@ class LinkedinScraper:
             headless=self.headless,
             chrome_user_data_dir=self.chrome_user_data_dir,
             timeout=self.page_load_timeout,
+            options=self.browser_options,
         ) as page:
             yield page
 
@@ -348,7 +367,7 @@ class LinkedinScraper:
 
         try:
             yield
-        except (CallbackException, InvalidCookieException) as e:
+        except (CallbackException, InvalidCookieException, ProxyAuthenticationError) as e:
             error(tag, e)
             raise
         # ruff: ignore[BLE001] whatever else a query or a single job fails on is an ERROR event
