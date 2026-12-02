@@ -177,20 +177,59 @@ READ_JOB_CARD_SCRIPT = r"""
     };
 """
 
-# Collects the raw pieces of a job's detail components for `parse_job_details`, on the search
-# panel and on the single job page alike. Everything is scoped by the job's own id: the
-# id-keyed "About the job" and "About the company" components, and the top card, which is
-# what precedes "About the job" in its column. Returns null until "About the job" is there.
-READ_JOB_DETAILS_SCRIPT = r"""
-    const jobId = arguments[0];
-    const about = document.querySelector(`[componentkey="JobDetails_AboutTheJob_${jobId}"]`);
+# Finds a job's "About the job" section, or null while it is not on the page. The section has
+# no stable key of its own and its heading is in the account's language, so it is the first
+# posting box of the job's column outside the id-keyed components (which hold "About the
+# company"), up to its nearest container with a heading. The column is tied to the job by a link
+# to the job's own page, or on the single job page by that page being the one on screen.
+FIND_ABOUT_THE_JOB = r"""
+    const findAboutTheJob = jobId => {
+        const path = `/jobs/view/${jobId}/`;
+        const onJobPage = location.pathname.startsWith(path);
 
-    if (!about) {
+        for (const box of document.querySelectorAll('[data-testid="expandable-text-box"]')) {
+            if (box.closest('[componentkey^="JobDetails"]')) {
+                continue;
+            }
+
+            const column = box.closest('[data-testid="lazy-column"]') || document.body;
+            const linked = Array.from(column.querySelectorAll('a[href]'))
+                .some(a => new URL(a.href, location.href).pathname.startsWith(path));
+
+            if (!onJobPage && !linked) {
+                continue;
+            }
+
+            let section = box.parentElement;
+            while (section && section !== column && !section.querySelector('h2')) {
+                section = section.parentElement;
+            }
+
+            if (section && section !== column) {
+                return {section, column};
+            }
+        }
+
+        return null;
+    };
+"""
+
+# Collects the raw pieces of a job's detail components for `parse_job_details`, on the search
+# panel and on the single job page alike: the "About the job" section, the id-keyed "About the
+# company" component, and the top card, which is what precedes "About the job" in its column.
+# Returns null until "About the job" is there.
+READ_JOB_DETAILS_SCRIPT = (
+    FIND_ABOUT_THE_JOB
+    + r"""
+    const jobId = arguments[0];
+    const found = findAboutTheJob(jobId);
+
+    if (!found) {
         return null;
     }
 
+    const {section: about, column} = found;
     const company = document.querySelector(`[componentkey="JobDetails_AboutTheCompany_${jobId}"]`);
-    const column = about.closest('[data-testid="lazy-column"]') || document.body;
     const above = selector => Array.from(column.querySelectorAll(selector))
         .filter(e => about.compareDocumentPosition(e) & Node.DOCUMENT_POSITION_PRECEDING);
     const img = above('img')[0];
@@ -217,6 +256,7 @@ READ_JOB_DETAILS_SCRIPT = r"""
             : [],
     };
 """
+)
 
 # The single job page's own answer for an id that does not exist or a posting that was taken
 # down: "Unable to load the page / Job id provided may not be valid or the job posting has been
@@ -225,14 +265,17 @@ JOB_NOT_FOUND_TEXT = 'Job id provided may not be valid or the job posting has be
 
 # Returns 'details' once the job's detail components are on the page, 'not-found' when the
 # page says the job does not exist, null while neither
-SINGLE_JOB_STATE_SCRIPT = r"""
-    if (document.querySelector(`[componentkey="JobDetails_AboutTheJob_${arguments[0]}"]`)) {
+SINGLE_JOB_STATE_SCRIPT = (
+    FIND_ABOUT_THE_JOB
+    + r"""
+    if (findAboutTheJob(arguments[0])) {
         return 'details';
     }
 
     const main = document.querySelector('main') || document.body;
     return main && (main.innerText || '').includes(arguments[1]) ? 'not-found' : null;
 """
+)
 
 # What SINGLE_JOB_STATE_SCRIPT reports once the single job page has settled
 SingleJobState = Literal['details', 'not-found']
@@ -1190,10 +1233,10 @@ class AuthenticatedStrategy:
         driver: WebDriver, job_id: str, timeout: float = 5
     ) -> RawJobDetails | None:
         """
-        Wait for the job's id-keyed detail components and read their raw pieces, on the search
-        panel and on the single job page alike.
+        Wait for the job's detail components and read their raw pieces, on the search panel and
+        on the single job page alike.
 
-        The components stream in after their key appears: "About the job" first renders as an
+        The components stream in after they appear: "About the job" first renders as an
         empty placeholder, and "About the company" may follow later still. The details are
         read once the description holds text and the company component has rendered; a job
         whose company component never renders is read without it when the wait runs out.
@@ -1598,8 +1641,8 @@ class AuthenticatedStrategy:
         """
         Scrape a single job by its id
 
-        The job's own /jobs/view/<id>/ page renders the same id-keyed detail components as
-        the search panel, so that page is opened and its "About the job" component waited for.
+        The job's own /jobs/view/<id>/ page renders the same detail components as the
+        search panel, so that page is opened and its "About the job" component waited for.
 
         :param driver: WebDriver
         :param job_id: str
