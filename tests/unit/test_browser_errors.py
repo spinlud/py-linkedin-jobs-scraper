@@ -14,12 +14,12 @@ from patchright.async_api import TimeoutError as PlaywrightTimeoutError
 from linkedin_jobs_scraper import login
 from linkedin_jobs_scraper.config import Config
 from linkedin_jobs_scraper.events import EventData, Events
-from linkedin_jobs_scraper.exceptions import InvalidCookieException
+from linkedin_jobs_scraper.exceptions import InvalidCookieException, ProxyAuthenticationError
 from linkedin_jobs_scraper.linkedin_scraper import LinkedinScraper
 from linkedin_jobs_scraper.query import Query, QueryOptions
 from linkedin_jobs_scraper.strategies import authenticated_strategy
 from linkedin_jobs_scraper.utils import browser
-from linkedin_jobs_scraper.utils.browser import Error, navigate, open_browser
+from linkedin_jobs_scraper.utils.browser import DISABLE_FEATURES, Error, navigate, open_browser
 
 from .test_interrupts import (
     JOB_ID,
@@ -184,8 +184,7 @@ def test_a_browser_that_does_not_start_leaves_the_user_agent_unmasked(
     monkeypatch: pytest.MonkeyPatch, failure: Failure
 ) -> None:
     chromium = install_playwright(monkeypatch, launch_failure=failure)
-    monkeypatch.setattr(browser, '_is_user_agent_resolved', False)
-    monkeypatch.setattr(browser, '_masked_user_agent', None)
+    monkeypatch.setattr(browser, '_masked_user_agents', {})
 
     async def open_headless() -> None:
         async with open_browser(headless=True):
@@ -193,8 +192,10 @@ def test_a_browser_that_does_not_start_leaves_the_user_agent_unmasked(
 
     asyncio.run(open_headless())
 
-    assert chromium.args == [['--lang=en-GB', '--window-size=1472,828']]
-    assert not browser._is_user_agent_resolved
+    assert chromium.args == [
+        ['--lang=en-GB', '--window-size=1472,828', '--screen-info={1920x1080}', DISABLE_FEATURES]
+    ]
+    assert browser._masked_user_agents == {}
 
 
 def test_an_apply_tab_that_never_leaves_about_blank_costs_the_apply_link_and_not_the_job(
@@ -308,15 +309,64 @@ def test_a_page_state_of_an_unknown_shape_is_described_not_raised() -> None:
     assert description == 'page state unreadable (page state: expected an object, found list)'
 
 
-class FailingNavigationPage:
-    """A page whose every navigation fails with the given message."""
+class FakeRequest:
+    def is_navigation_request(self) -> bool:
+        return True
 
-    def __init__(self, message: str, failure: type[Error] = Error) -> None:
+
+class FakeResponse:
+    def __init__(self, status: int, frame: object) -> None:
+        self.status = status
+        self.frame = frame
+        self.request = FakeRequest()
+
+
+class FailingNavigationPage:
+    """A page whose every navigation fails with the given message, after the response with the
+    given status, if any."""
+
+    def __init__(
+        self, message: str, failure: type[Error] = Error, status: int | None = None
+    ) -> None:
         self.message = message
         self.failure = failure
+        self.status = status
+        self.main_frame = object()
+        self.listeners: list[Callable[[FakeResponse], None]] = []
+
+    def on(self, event: str, listener: Callable[[FakeResponse], None]) -> None:
+        assert event == 'response'
+        self.listeners.append(listener)
+
+    def remove_listener(self, event: str, listener: Callable[[FakeResponse], None]) -> None:
+        self.listeners.remove(listener)
 
     async def goto(self, url: str, wait_until: str | None = None) -> None:
+        if self.status is not None:
+            for listener in self.listeners:
+                listener(FakeResponse(self.status, self.main_frame))
         raise self.failure(self.message)
+
+
+def test_navigate_raises_a_proxy_that_refuses_its_credentials() -> None:
+    page = FailingNavigationPage(
+        'Page.goto: net::ERR_HTTP_RESPONSE_CODE_FAILURE at https://www.linkedin.com/feed/',
+        status=407,
+    )
+
+    with pytest.raises(ProxyAuthenticationError, match='407'):
+        asyncio.run(navigate(page, 'https://www.linkedin.com/feed/'))  # type: ignore[arg-type]  # a fake page
+
+    assert page.listeners == []
+
+
+def test_navigate_tolerates_a_refused_response_from_linkedin() -> None:
+    page = FailingNavigationPage(
+        'Page.goto: net::ERR_HTTP_RESPONSE_CODE_FAILURE at https://www.linkedin.com/feed/',
+        status=429,
+    )
+
+    asyncio.run(navigate(page, 'https://www.linkedin.com/feed/'))  # type: ignore[arg-type]  # a fake page
 
 
 def test_navigate_tolerates_the_error_page_chrome_shows_for_a_failed_response() -> None:

@@ -25,3 +25,10 @@ class LocationResolutionError(Exception):
 
     def __init__(self, *args: object) -> None:
         super().__init__(*args)
+
+
+class ProxyAuthenticationError(Exception):
+    """Raised when the proxy refuses the credentials it was given"""
+
+    def __init__(self, *args: object) -> None:
+        super().__init__(*args)

@@ -105,15 +105,19 @@ class FakePage:
         return self.closed
 
     def on(self, event: str, listener: Callable[[FakePage], object]) -> None:
-        assert event == 'popup'
+        assert event in ('popup', 'response')
+        if event == 'response':
+            # No response is ever reported: every navigation here succeeds
+            return
         # Playwright stores its wrapper on the listener, which a builtin method cannot carry
         # ruff: ignore[B010] an attribute set the way Playwright sets it, on any callable
         setattr(listener, '_pw_impl_instance_', listener)
         self.popup_listeners.append(listener)
 
     def remove_listener(self, event: str, listener: Callable[[FakePage], object]) -> None:
-        assert event == 'popup'
-        self.popup_listeners.remove(listener)
+        assert event in ('popup', 'response')
+        if event == 'popup':
+            self.popup_listeners.remove(listener)
 
     def open_popup(self, popup: FakePage) -> None:
         """A tab this page opens, as a click on a link to a new window does."""

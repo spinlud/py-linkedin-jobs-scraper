@@ -361,7 +361,7 @@ def test_cli_login_without_flag_uses_default_profile(
 ) -> None:
     received: list[object] = []
 
-    def _sign_in(profile: object, *_args: object) -> None:
+    def _sign_in(profile: object, **_options: object) -> None:
         received.append(profile)
 
     monkeypatch.setattr(main_module, 'sign_in', _sign_in)
@@ -377,7 +377,7 @@ def test_cli_login_without_flag_uses_default_profile(
 def test_cli_login_expands_tilde(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     received: list[object] = []
 
-    def _sign_in(profile: object, *_args: object) -> None:
+    def _sign_in(profile: object, **_options: object) -> None:
         received.append(profile)
 
     monkeypatch.setattr(main_module, 'sign_in', _sign_in)

@@ -69,12 +69,11 @@ class FakePlaywright:
 
 @pytest.fixture(autouse=True)
 def _unresolved(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(browser, '_masked_user_agent', None)
-    monkeypatch.setattr(browser, '_is_user_agent_resolved', False)
+    monkeypatch.setattr(browser, '_masked_user_agents', {})
 
 
-def _resolve(playwright: FakePlaywright) -> str | None:
-    return asyncio.run(resolve_masked_user_agent(playwright))  # type: ignore[arg-type]  # a fake playwright
+def _resolve(playwright: FakePlaywright, chrome_path: str | None = None) -> str | None:
+    return asyncio.run(resolve_masked_user_agent(playwright, chrome_path))  # type: ignore[arg-type]  # a fake playwright
 
 
 def test_the_headless_token_is_replaced_with_the_browser_one() -> None:
@@ -94,6 +93,19 @@ def test_the_user_agent_is_probed_once_per_process() -> None:
 
     assert playwright.chromium.launches == [{'channel': 'chrome', 'headless': True}]
     assert [probe.closed for probe in playwright.chromium.browsers] == [True]
+
+
+def test_the_user_agent_is_probed_on_the_chrome_the_run_uses() -> None:
+    playwright = FakePlaywright()
+
+    _resolve(playwright, '/opt/chrome/chrome')
+    _resolve(playwright, '/opt/chrome/chrome')
+    _resolve(playwright)
+
+    assert playwright.chromium.launches == [
+        {'executable_path': '/opt/chrome/chrome', 'headless': True},
+        {'channel': 'chrome', 'headless': True},
+    ]
 
 
 def test_a_probe_that_fails_is_tried_again() -> None:

@@ -11,6 +11,7 @@ import sys
 from typing import TYPE_CHECKING, TextIO
 
 from ..events import EventBegin, EventMetrics, EventNotFound, Events, EventSession
+from ..utils.browser import parse_proxy
 from .color import Colorizer, color_enabled
 from .mapping import describe_locations
 from .output import Writer
@@ -132,6 +133,11 @@ class Feedback:
         ]
         if config.chrome_user_data_dir:
             parts.append(f'profile={config.chrome_user_data_dir}')
+        if config.chrome_path:
+            parts.append(f'chrome={config.chrome_path}')
+        if config.proxy:
+            # The scraper has already parsed the URL, so this does not raise
+            parts.append(f'proxy={parse_proxy(config.proxy)["server"]}')
         return ' '.join(parts)
 
     def _title(self, text: str) -> str:
