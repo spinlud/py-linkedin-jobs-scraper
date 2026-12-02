@@ -9,6 +9,12 @@ Notable releases of `linkedin-jobs-scraper` are recorded here, in the format of
 
 - `run_async` and `scrape_job_async`, to await from a running event loop such as Jupyter's.
 - A callback can be a coroutine function; the run awaits it before going on.
+- `chrome_path` and `chrome_args` parameters of `LinkedinScraper`, and `--chrome-path` on the CLI.
+  `chrome_args` are appended to the package's flags; `--user-data-dir`, `--headless`,
+  `--user-agent`, `--proxy-server` and `--lang` raise `ValueError`.
+- A `proxy` URL parameter of `LinkedinScraper` and `sign_in`, and `--proxy` with `LI_PROXY` as its
+  fallback on the CLI. Its credentials are never printed; a proxy that refuses them raises
+  `ProxyAuthenticationError`.
 
 ### Changed
 
@@ -17,6 +23,11 @@ Notable releases of `linkedin-jobs-scraper` are recorded here, in the format of
 - `run` and `scrape_job` raise `RuntimeError` when called inside a running event loop.
 - The queries of a run go one after another, each in its own browser.
 - `has_credentials` and `ensure_session` of `linkedin_jobs_scraper.login` are coroutines.
+- Chrome starts sandboxed, except as root on Linux: in a container where the sandbox cannot start
+  (no user namespaces), pass `chrome_args=['--no-sandbox']`. 9.x always passed `--no-sandbox`.
+- Chrome starts with WebGL, storage partitioning and a
+  1920x1080 screen in headless, as a person's Chrome has them. It no longer ignores certificate
+  errors, and refuses downloads.
 
 ### Removed
 
@@ -37,6 +48,17 @@ Notable releases of `linkedin-jobs-scraper` are recorded here, in the format of
   is reported as unreadable instead of as no jobs found.
 - A location control that paints after the cards, or cookies that cannot be read, are no longer
   taken for a wrong location or a lost session.
+
+### Migrating from 9.x
+
+| 9.x | Now |
+|---|---|
+| `chrome_executable_path`, `chrome_binary_location` | `chrome_path`, the Chrome binary; no chromedriver |
+| `chrome_options` | `chrome_args`, a list of flags |
+| `--chrome-executable-path`, `--chrome-binary-location` | `--chrome-path` |
+| `sign_in(executable_path=..., binary_location=...)` | `sign_in(chrome_path=...)` |
+| `max_workers` | none: the queries run one after another |
+| `--no-sandbox` always passed | sandboxed except as root on Linux; `chrome_args=['--no-sandbox']` to turn it off |
 
 ## [9.1.1] - 2026-11-26
 

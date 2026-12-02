@@ -14,6 +14,7 @@ PUBLIC_NAMES = {
         'CallbackException',
         'InvalidCookieException',
         'LocationResolutionError',
+        'ProxyAuthenticationError',
         'UnresolvedLocationError',
     },
     'linkedin_jobs_scraper.filters': {

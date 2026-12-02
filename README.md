@@ -56,7 +56,8 @@
 - Python >= 3.10
 
 The scraper drives your installed Chrome through [Patchright](https://github.com/Kaliiiiiiiiii-Vinyzu/patchright-python),
-which comes with the package: there is no driver or browser to download.
+which comes with the package: there is no driver or browser to download. A Chrome installed
+elsewhere is passed with `chrome_path` (CLI `--chrome-path`).
 
 
 ## Installation
@@ -151,7 +152,8 @@ removed again if the sign in fails, times out, the browser is closed or the comm
 #### Driver flags
 
 Shared by `jobs` and `job`: `--no-headless`, `--slow-mo SECONDS`, `--no-adaptive-slow-mo`,
-`--page-load-timeout SECONDS`, `--chrome-profile DIR`, `--interactive-login`. Without `--chrome-profile`, the session comes from the
+`--page-load-timeout SECONDS`, `--chrome-profile DIR`, `--interactive-login`, `--chrome-path PATH`
+(also accepted by `login`). Without `--chrome-profile`, the session comes from the
 cookie environment variables, or from `~/.lijs/chrome-profile` when none is set (see
 [Authentication](#authentication)).
 
@@ -238,7 +240,9 @@ scraper = LinkedinScraper(
     adaptive_slow_mo=True,  # Slow down automatically when Linkedin throttles the run, then ease back. See 'Rate limiting'
     page_load_timeout=40,  # Page load timeout (in seconds)
     chrome_user_data_dir=None,  # Chrome profile reused across runs; None means cookie env vars, else ~/.lijs/chrome-profile. See 'Authentication'
-    interactive_login=False  # Sign in by hand on the first run, when the profile holds no session. Requires a display
+    interactive_login=False,  # Sign in by hand on the first run, when the profile holds no session. Requires a display
+    chrome_path=None,  # Chrome binary to drive; None means the installed Google Chrome
+    chrome_args=None,  # Extra Chrome flags, passed after the package's own. See 'Chrome flags'
 )
 
 # Add event listeners
@@ -275,6 +279,24 @@ queries = [
 
 scraper.run(queries)  # The queries run one after another, each in its own browser
 ```
+
+#### Chrome flags
+
+`chrome_args` adds flags to the ones the package launches Chrome with, which always stay. Chrome
+keeps the last value of a repeated flag, so a flag that repeats one of the package's overrides it:
+repeating `--window-size` changes the window, and a `--disable-features=...` replaces the package's
+whole list of disabled features, storage partitioning and request interception settings included;
+repeating `--disable-blink-features` can undo what keeps the browser from looking automated. Five flags raise
+`ValueError`, each set another way: `--user-data-dir` (use `chrome_user_data_dir`), `--headless`
+(use `headless`), `--user-agent` (the package masks the headless one), `--proxy-server` (use
+`proxy`) and `--lang` (the selectors match English text).
+
+```python
+scraper = LinkedinScraper(chrome_args=['--no-sandbox'])  # a container where Chrome's sandbox cannot start
+```
+
+Chrome runs sandboxed, except as root on Linux, where it refuses to. Where the sandbox cannot start,
+such as a container without user namespaces, `--no-sandbox` turns it off.
 
 #### Async
 

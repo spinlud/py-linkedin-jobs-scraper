@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from .strategies.authenticated_strategy import Selectors
-from .utils.browser import Page, navigate, open_browser
+from .utils.browser import BrowserOptions, Page, navigate, open_browser
 from .utils.browser_errors import BROWSER_ERRORS
 from .utils.constants import HOME_URL
 from .utils.event_loop import require_no_running_loop
@@ -127,6 +127,8 @@ async def _read_optional_cookie(page: Page, name: str) -> str | None:
 
 async def sign_in_async(
     chrome_user_data_dir: str | Path | None = None,
+    chrome_path: str | None = None,
+    proxy: str | None = None,
 ) -> dict[str, str | None] | None:
     """
     Open a visible browser and wait for a human to sign in
@@ -138,11 +140,27 @@ async def sign_in_async(
     behind. A directory that existed before the call is never removed.
 
     :param chrome_user_data_dir: str | Path | None the profile, the default one when None
+    :param chrome_path: str | None the Chrome binary, None for the installed Chrome
+    :param proxy: str | None a proxy URL, the one the searches use, so that LinkedIn sees the
+        device sign in from the address it is later used from
     :return: dict the credentials the profile ends up holding, or None on timeout or a closed
         browser
+    :raises ValueError: for a chrome_path or proxy that cannot be used
     """
 
-    profile = resolve_login_profile(chrome_user_data_dir)
+    return await _sign_in(
+        resolve_login_profile(chrome_user_data_dir), BrowserOptions.create(chrome_path, proxy=proxy)
+    )
+
+
+async def _sign_in(profile: Path, options: BrowserOptions) -> dict[str, str | None] | None:
+    """
+    Open a visible browser on the profile and wait for a human to sign in; see sign_in_async
+    :param profile: Path
+    :param options: BrowserOptions
+    :return: dict | None
+    """
+
     created_dirs = create_profile_dir(profile)
     credentials: dict[str, str | None] | None = None
 
@@ -150,7 +168,10 @@ async def sign_in_async(
         # Chrome writes into the profile until it exits, so the block closes it before any
         # removal below
         async with open_browser(
-            headless=False, chrome_user_data_dir=str(profile), timeout=NAVIGATION_TIMEOUT
+            headless=False,
+            chrome_user_data_dir=str(profile),
+            timeout=NAVIGATION_TIMEOUT,
+            options=options,
         ) as page:
             # An existing profile may still be signed in, in which case the home page is
             # enough and the sign in page would only redirect back to it
@@ -176,21 +197,29 @@ async def sign_in_async(
             await asyncio.to_thread(remove_created_profile_dirs, created_dirs)
 
 
-def sign_in(chrome_user_data_dir: str | Path | None = None) -> dict[str, str | None] | None:
+def sign_in(
+    chrome_user_data_dir: str | Path | None = None,
+    chrome_path: str | None = None,
+    proxy: str | None = None,
+) -> dict[str, str | None] | None:
     """
     Open a visible browser and wait for a human to sign in, blocking until it is over; see
     sign_in_async
     :param chrome_user_data_dir: str | Path | None the profile, the default one when None
+    :param chrome_path: str | None the Chrome binary, None for the installed Chrome
+    :param proxy: str | None a proxy URL
     :return: dict the credentials the profile ends up holding, or None on timeout or a closed
         browser
     :raises RuntimeError: when called inside a running event loop
     """
 
     require_no_running_loop('sign_in', 'sign_in_async')
-    return asyncio.run(sign_in_async(chrome_user_data_dir))
+    return asyncio.run(sign_in_async(chrome_user_data_dir, chrome_path, proxy))
 
 
-async def has_credentials(chrome_user_data_dir: str | Path | None = None) -> bool:
+async def has_credentials(
+    chrome_user_data_dir: str | Path | None = None, options: BrowserOptions | None = None
+) -> bool:
     """
     Return True if the profile can authenticate without a human
 
@@ -200,6 +229,7 @@ async def has_credentials(chrome_user_data_dir: str | Path | None = None) -> boo
     holds nothing, and is answered without a browser, which would create it.
 
     :param chrome_user_data_dir: str | Path | None the profile, the default one when None
+    :param options: BrowserOptions | None the Chrome binary, extra flags and proxy
     :return: bool
     """
 
@@ -209,7 +239,10 @@ async def has_credentials(chrome_user_data_dir: str | Path | None = None) -> boo
         return False
 
     async with open_browser(
-        headless=True, chrome_user_data_dir=str(profile), timeout=NAVIGATION_TIMEOUT
+        headless=True,
+        chrome_user_data_dir=str(profile),
+        timeout=NAVIGATION_TIMEOUT,
+        options=options,
     ) as page:
         try:
             await navigate(page, HOME_URL)
@@ -221,17 +254,21 @@ async def has_credentials(chrome_user_data_dir: str | Path | None = None) -> boo
             return False
 
 
-async def ensure_session(chrome_user_data_dir: str | Path | None = None) -> bool:
+async def ensure_session(
+    chrome_user_data_dir: str | Path | None = None, options: BrowserOptions | None = None
+) -> bool:
     """
     Sign in interactively, unless the profile can already authenticate on its own
 
     :param chrome_user_data_dir: str | Path | None the profile, the default one when None
+    :param options: BrowserOptions | None the Chrome binary, extra flags and proxy
     :return: bool
     """
 
     profile = resolve_login_profile(chrome_user_data_dir)
+    options = options or BrowserOptions()
 
-    if await has_credentials(profile):
+    if await has_credentials(profile, options):
         info('The browser profile already carries a session')
         return True
 
@@ -240,7 +277,7 @@ async def ensure_session(chrome_user_data_dir: str | Path | None = None) -> bool
         f'Tick "Keep me logged in" so the profile stays usable.'
     )
 
-    if not await sign_in_async(profile):
+    if not await _sign_in(profile, options):
         return False
 
     info('Signed in, the profile now carries a session')

@@ -31,6 +31,8 @@ class ScraperKwargs(TypedDict):
     page_load_timeout: int
     chrome_user_data_dir: str | None
     interactive_login: bool
+    chrome_path: str | None
+    proxy: str | None
 
 
 class FilterKwargs(TypedDict, total=False):
@@ -71,6 +73,8 @@ def build_scraper_kwargs(config: CliConfig) -> ScraperKwargs:
         'page_load_timeout': config.page_load_timeout,
         'chrome_user_data_dir': config.chrome_user_data_dir,
         'interactive_login': config.interactive_login,
+        'chrome_path': config.chrome_path,
+        'proxy': config.proxy,
     }
 
 

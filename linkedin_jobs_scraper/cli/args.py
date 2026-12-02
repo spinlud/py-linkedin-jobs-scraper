@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import importlib.metadata
+import os
 from collections.abc import Collection
 from dataclasses import dataclass, field
 
@@ -26,6 +27,10 @@ DEFAULT_LIMIT = 25
 DEFAULT_PAGE_OFFSET = 0
 
 OUTPUT_FORMATS = ('table', 'jsonl', 'json', 'csv')
+
+# The proxy URL when --proxy is not given, so that a password stays out of the shell history
+# and the process list
+PROXY_ENV_VAR = 'LI_PROXY'
 
 
 @dataclass
@@ -46,6 +51,8 @@ class CliConfig:
     page_load_timeout: int = DEFAULT_PAGE_LOAD_TIMEOUT
     chrome_user_data_dir: str | None = None
     interactive_login: bool = False
+    chrome_path: str | None = None
+    proxy: str | None = None
 
     # Output
     out_format: str | None = None
@@ -116,6 +123,22 @@ def _comma_separated_choice_action(allowed: Collection[str]) -> type[argparse.Ac
     return _Action
 
 
+def _add_chrome_arguments(group: argparse._ArgumentGroup) -> None:
+    group.add_argument(
+        '--chrome-path',
+        default=None,
+        metavar='PATH',
+        help='Chrome binary to drive (default: the installed Google Chrome)',
+    )
+    group.add_argument(
+        '--proxy',
+        default=None,
+        metavar='URL',
+        help=f'Proxy for every request, such as http://user:pass@host:8080 '
+        f'(default: ${PROXY_ENV_VAR}, which keeps the password out of the shell history)',
+    )
+
+
 def _add_driver_arguments(parser: argparse.ArgumentParser) -> None:
     group = parser.add_argument_group('driver')
     group.add_argument(
@@ -155,6 +178,7 @@ def _add_driver_arguments(parser: argparse.ArgumentParser) -> None:
         action='store_true',
         help='Sign in by hand into the profile before scraping',
     )
+    _add_chrome_arguments(group)
 
 
 def _add_output_arguments(parser: argparse.ArgumentParser) -> None:
@@ -289,6 +313,7 @@ def _add_login_arguments(parser: argparse.ArgumentParser) -> None:
         help='Chrome user data directory holding the LinkedIn session, created or reused '
         '(default: ~/.lijs/chrome-profile)',
     )
+    _add_chrome_arguments(parser.add_argument_group('driver'))
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -352,6 +377,8 @@ def _namespace_to_config(namespace: argparse.Namespace) -> CliConfig:
         page_load_timeout=getattr(namespace, 'page_load_timeout', DEFAULT_PAGE_LOAD_TIMEOUT),
         chrome_user_data_dir=getattr(namespace, 'chrome_user_data_dir', None),
         interactive_login=getattr(namespace, 'interactive_login', False),
+        chrome_path=getattr(namespace, 'chrome_path', None),
+        proxy=getattr(namespace, 'proxy', None) or os.environ.get(PROXY_ENV_VAR) or None,
         out_format=getattr(namespace, 'out_format', None),
         out_path=getattr(namespace, 'out_path', None),
         fields=fields,
