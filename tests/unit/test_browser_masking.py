@@ -120,6 +120,16 @@ def test_the_user_agent_is_probed_with_the_flags_the_run_starts_chrome_with() ->
     ]
 
 
+def test_the_user_agent_is_probed_again_for_other_flags() -> None:
+    playwright = FakePlaywright()
+
+    _resolve(playwright, chrome_args=('--no-zygote',))
+    _resolve(playwright, chrome_args=('--no-zygote',))
+    _resolve(playwright)
+
+    assert [launch['args'] for launch in playwright.chromium.launches] == [['--no-zygote'], []]
+
+
 def test_a_probe_that_fails_is_tried_again() -> None:
     playwright = FakePlaywright(failures=1)
 

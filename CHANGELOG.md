@@ -11,8 +11,9 @@ Notable releases of `linkedin-jobs-scraper` are recorded here, in the format of
 - A callback can be a coroutine function; the run awaits it before going on.
 - `chrome_path` and `chrome_args` parameters of `LinkedinScraper`, and `--chrome-path` on the CLI.
   `chrome_args` are appended to the package's flags; `--user-data-dir`, `--headless`,
-  `--user-agent`, `--proxy-server`, `--lang`, `--enable-automation`, `--disable-blink-features`
-  and `--password-store` raise `ValueError`, with one dash or two and in any case.
+  `--user-agent`, `--proxy-server`, `--lang`, `--enable-automation`, `--disable-blink-features`,
+  `--password-store`, `--remote-debugging-port`, `--remote-debugging-address` and
+  `--remote-debugging-pipe` raise `ValueError`, with one dash or two and in any case.
 - A `proxy` URL parameter of `LinkedinScraper` and `sign_in`, and `--proxy` with `LI_PROXY` as its
   fallback on the CLI. Its credentials are never printed; a proxy that refuses them raises
   `ProxyAuthenticationError`.

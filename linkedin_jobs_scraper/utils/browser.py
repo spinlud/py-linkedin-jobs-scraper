@@ -86,6 +86,10 @@ REFUSED_CHROME_ARGS = {
     # Chrome keeps the last value, which would drop AutomationControlled from Patchright's list
     '--disable-blink-features': 'it would remove the one that hides navigator.webdriver',
     '--password-store': 'the signed-in profile is read with the basic store',
+    # Patchright drives Chrome over its own pipe; another endpoint is one more way in
+    '--remote-debugging-port': 'it opens a DevTools endpoint pages can probe',
+    '--remote-debugging-address': 'it opens a DevTools endpoint pages can probe',
+    '--remote-debugging-pipe': 'Patchright drives Chrome over its own pipe',
 }
 
 PROXY_SCHEMES = ('http', 'https', 'socks4', 'socks5')
@@ -94,9 +98,9 @@ PROXY_FORMAT = 'a URL with a scheme, a host and a port, such as http://user:pass
 # The status of a response the proxy sent instead of the page, refusing its credentials
 PROXY_AUTHENTICATION_REQUIRED = 407
 
-# Resolving the User-Agent costs a browser start, so it is done once per process and Chrome
-# binary, '' standing for the installed Chrome
-_masked_user_agents: dict[str, str | None] = {}
+# Resolving the User-Agent costs a browser start, so it is done once per process, Chrome binary
+# and set of caller flags, '' standing for the installed Chrome
+_masked_user_agents: dict[tuple[str, tuple[str, ...]], str | None] = {}
 
 
 def parse_proxy(url: str) -> ProxySettings:
@@ -248,7 +252,7 @@ async def resolve_masked_user_agent(
     """
     Learn the browser's own User-Agent and return it without the headless token
 
-    Costs one short lived headless browser, once per process and Chrome binary, because the value is only
+    Costs one short lived headless browser, once per process, Chrome binary and set of flags, because the value is only
     knowable by asking the browser and it has to be known before the real one is launched:
     passed as --user-agent, it covers every page, worker and tab the browser opens, and the
     Sec-CH-UA headers keep Chrome's own brands. A resolved answer is cached; a failure is not,
@@ -260,7 +264,7 @@ async def resolve_masked_user_agent(
     :return: str the masked User-Agent, or None if there is nothing to mask
     """
 
-    key = chrome_path or ''
+    key = (chrome_path or '', tuple(chrome_args))
 
     if key in _masked_user_agents:
         return _masked_user_agents[key]

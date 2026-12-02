@@ -286,12 +286,13 @@ scraper.run(queries)  # The queries run one after another, each in its own brows
 keeps the last value of a repeated flag, so a flag that repeats one of the package's overrides it:
 repeating `--window-size` changes the window, and a `--disable-features=...` replaces the package's
 whole list of disabled features, storage partitioning and request interception settings included.
-Eight flags raise `ValueError`, however they are spelled (one dash or two, any case): five set
+Eleven flags raise `ValueError`, however they are spelled (one dash or two, any case): five set
 another way, `--user-data-dir` (use `chrome_user_data_dir`), `--headless` (use `headless`),
 `--user-agent` (the package masks the headless one), `--proxy-server` (use `proxy`) and `--lang`
-(the selectors match English text); and three that would show the browser is automated or lock
-the profile's cookies away, `--enable-automation`, `--disable-blink-features` and
-`--password-store`.
+(the selectors match English text); and six that would show the browser is automated or lock
+the profile's cookies away, `--enable-automation`, `--disable-blink-features`,
+`--password-store`, `--remote-debugging-port`, `--remote-debugging-address` and
+`--remote-debugging-pipe`.
 
 ```python
 scraper = LinkedinScraper(chrome_args=['--no-sandbox'])  # a container where Chrome's sandbox cannot start

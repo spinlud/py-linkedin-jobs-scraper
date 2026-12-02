@@ -140,6 +140,9 @@ def test_a_refused_flag_is_refused_however_chrome_would_still_read_it(arg: str) 
         '--enable-automation',
         '--disable-blink-features=Foo',
         '--password-store=gnome-libsecret',
+        '--remote-debugging-port=9222',
+        '--remote-debugging-address=0.0.0.0',
+        '--remote-debugging-pipe',
     ],
 )
 def test_a_flag_that_would_undo_the_masking_or_the_keychain_is_refused(arg: str) -> None:
