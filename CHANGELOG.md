@@ -43,6 +43,9 @@ Notable releases of `linkedin-jobs-scraper` are recorded here, in the format of
 
 ### Fixed
 
+- A cookie the browser refuses to set or read is logged by its name and the error's type only,
+  never with the browser's message, which can quote the cookie. A remember-me cookie `lijs login`
+  cannot read is reported as a warning instead of silently taken for absent.
 - `sign_in` accepts a profile path with `..` in it, and a sign in that cannot create the profile
   leaves a parent directory it created in place if anything else has written to it.
 - Every job ended in "Timeout on loading job details": LinkedIn no longer keys the "About the
