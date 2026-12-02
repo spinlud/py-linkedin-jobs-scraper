@@ -6,7 +6,7 @@ from time import time
 from .browser import Page
 from .browser_errors import BROWSER_ERRORS
 from .logger import warn
-from .page_script import Deadline, as_str, run_script
+from .page_script import SCRIPT_TIMEOUT, Deadline, as_str, run_script
 
 SESSION_COOKIE_NAME = 'li_at'
 
@@ -44,7 +44,7 @@ DOMAIN_WAIT_TIMEOUT = 10
 POLL_INTERVAL = 0.1
 
 
-async def is_on_linkedin(page: Page) -> bool:
+async def is_on_linkedin(page: Page, timeout: float = SCRIPT_TIMEOUT) -> bool:
     """
     Return True if the browser is showing a document served by LinkedIn
 
@@ -54,11 +54,12 @@ async def is_on_linkedin(page: Page) -> bool:
     this first.
 
     :param page: Page
+    :param timeout: float seconds the page has to answer
     :return: bool
     """
 
     try:
-        hostname = await run_script(page, '() => document.location.hostname')
+        hostname = await run_script(page, '() => document.location.hostname', timeout=timeout)
     except BROWSER_ERRORS:
         return False
 
@@ -76,7 +77,7 @@ async def wait_for_linkedin(page: Page, timeout: float = DOMAIN_WAIT_TIMEOUT) ->
     deadline = Deadline(timeout)
 
     while not deadline.is_past():
-        if await is_on_linkedin(page):
+        if await is_on_linkedin(page, deadline.script_timeout()):
             return True
 
         await asyncio.sleep(POLL_INTERVAL)
@@ -84,12 +85,13 @@ async def wait_for_linkedin(page: Page, timeout: float = DOMAIN_WAIT_TIMEOUT) ->
     return False
 
 
-async def get_cookie(page: Page, name: str) -> str | None:
+async def read_cookie(page: Page, name: str) -> str | None:
     """
     Read a cookie the document on screen would be sent, by the url it was served from
     :param page: Page
     :param name: str
-    :return: str
+    :return: str, or None when the document would be sent none
+    :raises BROWSER_ERRORS: when the browser could not be asked
     """
 
     url = page.url
@@ -98,12 +100,24 @@ async def get_cookie(page: Page, name: str) -> str | None:
     if not url.startswith(('https://', 'http://')):
         return None
 
-    try:
-        cookies = await page.context.cookies(url)
-    except BROWSER_ERRORS:
-        return None
+    cookies = await page.context.cookies(url)
 
     return next((cookie['value'] for cookie in cookies if cookie['name'] == name), None)
+
+
+async def get_cookie(page: Page, name: str) -> str | None:
+    """
+    Read a cookie the document on screen would be sent, None as well when the browser could
+    not be asked
+    :param page: Page
+    :param name: str
+    :return: str
+    """
+
+    try:
+        return await read_cookie(page, name)
+    except BROWSER_ERRORS:
+        return None
 
 
 async def set_cookie(

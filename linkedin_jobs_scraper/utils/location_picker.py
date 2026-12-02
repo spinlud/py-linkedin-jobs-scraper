@@ -36,6 +36,8 @@ AUTOCOMPLETE_ORIGIN = 'JOB_SEARCH_PAGE_LOCATION_AUTOCOMPLETE'
 # list still on its way.
 CONTROL_TIMEOUT = 15
 SUGGESTIONS_TIMEOUT = 6
+# The location control paints apart from the cards a results page is waited for by
+APPLIED_LOCATION_TIMEOUT = 5
 POLL_INTERVAL = 0.2
 
 READ_SUGGESTIONS_SCRIPT = r"""(selector) => {
@@ -112,17 +114,30 @@ def location_matches(expected: str, applied: str) -> bool:
     return _first_segment(expected) != '' and _first_segment(expected) == _first_segment(applied)
 
 
-async def read_applied_location(page: Page) -> str:
+async def read_applied_location(page: Page, timeout: float = APPLIED_LOCATION_TIMEOUT) -> str:
     """
-    The location the search page on screen applied, read from the location control
+    The location the search page on screen applied, read from the location control once it
+    names one
     :param page: Page
-    :return: str, '' when the control is absent or unreadable
+    :param timeout: float seconds to wait for the control
+    :return: str, '' when the control named no location in time
     """
-    try:
-        label = await run_script(page, READ_CONTROL_LABEL_SCRIPT, LocationSelectors.control)
-    except BROWSER_ERRORS:
-        return ''
-    return applied_location_name(as_str(label or '', 'aria-label'))
+    deadline = Deadline(timeout)
+    while True:
+        try:
+            label = await run_script(
+                page,
+                READ_CONTROL_LABEL_SCRIPT,
+                LocationSelectors.control,
+                deadline.script_timeout(),
+            )
+        except BROWSER_ERRORS:
+            # The document is being replaced
+            label = None
+        name = applied_location_name(as_str(label or '', 'aria-label'))
+        if name or deadline.is_past():
+            return name
+        await asyncio.sleep(POLL_INTERVAL)
 
 
 class LocationPickerError(Exception):

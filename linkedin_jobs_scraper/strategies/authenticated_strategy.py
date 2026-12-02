@@ -46,10 +46,12 @@ from ..utils.page_script import (
 )
 from ..utils.session import (
     REMEMBER_COOKIE_NAME,
+    SESSION_COOKIE_NAME,
     delete_session_cookie,
     get_cookie,
     get_session_cookie,
     is_on_linkedin,
+    read_cookie,
     set_remember_me_cookies,
     set_session_cookie,
     wait_for_linkedin,
@@ -302,7 +304,7 @@ class RunProgress:
     """How far one search of one location has got: its limit, the jobs it has delivered and the
     session recoveries it has left. Each run creates its own."""
 
-    __slots__ = ('is_unlimited', 'limit', 'processed_ids', 'recoveries')
+    __slots__ = ('is_unlimited', 'limit', 'processed_ids', 'recoveries', 'seen_ids')
 
     def __init__(self, limit: int) -> None:
         # A limit of 0 means "scrape everything LinkedIn will serve": the loops run without a
@@ -314,6 +316,9 @@ class RunProgress:
         # the jobs already delivered are remembered for the whole location rather than per
         # page. It also covers LinkedIn re-rendering a card it has already shown.
         self.processed_ids: set[str] = set()
+        # Every id of the pages already scraped, delivered or not: a skipped or failed job
+        # repeated on the next page is no new result either.
+        self.seen_ids: set[str] = set()
         self.recoveries = 0
 
     def wants_more(self, processed: int) -> bool:
@@ -323,19 +328,17 @@ class RunProgress:
         return not self.is_unlimited and processed == self.limit
 
     def is_exhausted(self, job_ids: list[str]) -> bool:
-        # LinkedIn serves the last page repeatedly once results run out, so in an
-        # unlimited run a page carrying no id that has not already been processed marks
-        # the end of the results and stops pagination.
-        return (
-            self.is_unlimited
-            and bool(job_ids)
-            and all(job_id in self.processed_ids for job_id in job_ids)
+        # LinkedIn serves the last page repeatedly once results run out, so a page carrying
+        # no id that has not already been seen marks the end of the results and stops
+        # pagination, whatever the limit.
+        return bool(job_ids) and all(
+            job_id in self.seen_ids or job_id in self.processed_ids for job_id in job_ids
         )
 
     def is_past_ceiling(self, pagination_index: int) -> bool:
-        # LinkedIn stops serving results past MAX_RESULTS_CEILING, so an unlimited run
-        # does not advance start beyond it.
-        return self.is_unlimited and pagination_index * PAGINATION_SIZE >= MAX_RESULTS_CEILING
+        # LinkedIn stops serving results past MAX_RESULTS_CEILING, so no run advances start
+        # beyond it.
+        return pagination_index * PAGINATION_SIZE >= MAX_RESULTS_CEILING
 
     def spend_recovery(self) -> bool:
         """
@@ -387,10 +390,10 @@ class AuthenticatedStrategy:
         """
 
         try:
-            return await is_on_linkedin(
-                page
-            ) and not await AuthenticatedStrategy._is_authenticated_session(page)
-        except PageAnswerError as e:
+            return (
+                await is_on_linkedin(page) and await read_cookie(page, SESSION_COOKIE_NAME) is None
+            )
+        except (PageAnswerError, *BROWSER_ERRORS) as e:
             # An answer that cannot be read says nothing about the session
             warn('Failed to read whether the session is lost', e)
             return False
@@ -744,7 +747,7 @@ class AuthenticatedStrategy:
 
         return await set_session_cookie(page, Config.LI_AT_COOKIE)
 
-    async def _require_session(self, page: Page, tag: str, has_profile: bool) -> None:
+    async def _require_session(self, page: Page, tag: str, has_profile: bool) -> bool:
         """
         Authenticate before the first page, aborting the run when nothing can
 
@@ -752,16 +755,22 @@ class AuthenticatedStrategy:
         empty or expired profile, no cookie, or a cookie LinkedIn refused - has nothing to
         scrape with, and every other location would end the same way. That is reported like
         any other session that cannot be rebuilt: `INVALID_SESSION`, then
-        `InvalidCookieException`.
+        `InvalidCookieException`. A browser that ended up off LinkedIn, on an error page such
+        as a throttled feed, got no answer about the credentials, so the location is skipped.
 
         :param page: Page
         :param tag: str
         :param has_profile: bool whether a persistent profile is in use
-        :return: None
+        :return: bool False when LinkedIn gave no answer about the credentials
         """
 
         if await AuthenticatedStrategy._authenticate(page, tag, has_profile):
-            return
+            return True
+
+        if not await is_on_linkedin(page):
+            warn(tag, 'The page did not load, so nothing can be said about the session, skip')
+            debug(tag, await AuthenticatedStrategy._describe_page(page))
+            return False
 
         await self.emit(Events.INVALID_SESSION)
 
@@ -1059,18 +1068,18 @@ class AuthenticatedStrategy:
         )
 
     @staticmethod
-    async def _get_job_ids(page: Page, timeout: float = SCRIPT_TIMEOUT) -> list[str]:
+    async def _get_job_ids(page: Page, timeout: float = SCRIPT_TIMEOUT) -> list[str] | None:
         """
         Return the ids of every job card on the page, in display order
         :param page: Page
         :param timeout: float seconds the page has to answer
-        :return: list, empty while the document is being replaced
+        :return: list, or None when the page could not be read
         """
 
         try:
             job_ids = await run_script(page, GET_JOB_IDS_SCRIPT, JOB_CARD_KEY_PREFIX, timeout)
         except BROWSER_ERRORS:
-            return []
+            return None
 
         return as_texts(job_ids, 'job ids')
 
@@ -1100,6 +1109,11 @@ class AuthenticatedStrategy:
 
         while not deadline.is_past():
             current = await AuthenticatedStrategy._get_job_ids(page, deadline.script_timeout())
+
+            # A failed read says nothing about the cards, so the last reading stands
+            if current is None:
+                await asyncio.sleep(POLL_INTERVAL)
+                continue
 
             if current and current == job_ids:
                 if monotonic() - changed_at >= quiet_period and len(job_ids) >= PAGINATION_SIZE:
@@ -1538,7 +1552,7 @@ class AuthenticatedStrategy:
             await AuthenticatedStrategy._wait_for_session(page)
 
         if not await AuthenticatedStrategy._is_authenticated_session(page):
-            await self._require_session(page, tag, has_profile)
+            return await self._require_session(page, tag, has_profile)
 
         return True
 
@@ -2047,6 +2061,8 @@ class AuthenticatedStrategy:
             # loop rebuilds the session and opens the same page again
             if session_lost:
                 continue
+
+            progress.seen_ids.update(job_ids)
 
             if not job_ids:
                 info(tag, 'No jobs found, skip')
