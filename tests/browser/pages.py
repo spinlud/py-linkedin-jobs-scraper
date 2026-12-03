@@ -61,10 +61,13 @@ def _image(src: str) -> str:
     return f'<img src="{escape(src)}">' if src else ''
 
 
-def _cards(cards: list[RawJobRecord]) -> str:
+JOB_CARD_KEY_PREFIX = 'job-card-component-ref-'
+
+
+def _cards(cards: list[RawJobRecord], key_prefix: str) -> str:
     html = ''
     for card in cards:
-        key = f'job-card-component-ref-{card["job_id"]}'
+        key = f'{key_prefix}{card["job_id"]}'
         html += (
             f'<div role="button" componentkey="{key}"><div componentkey="{key}">'
             f'{_image(card["card_img"])}{_paragraphs(card["card_texts"])}'
@@ -141,9 +144,20 @@ OPEN_CARDS = f"""
     }});
 """
 
-# The parts a page of results streams in: the first card comes with the page, the others later
-SEARCH = (
-    f'{HEAD}{NAVIGATION}<button aria-label="Location Italy"></button><p>99+ results</p>'
-    f'<main></main><script>{STREAM_DETAILS}{OPEN_CARDS}</script>' + _cards(CARDS[:1]),
-    _cards(CARDS[1:]),
-)
+
+def search(key_prefix: str = JOB_CARD_KEY_PREFIX) -> tuple[str, str]:
+    """The parts a page of results streams in: the first card comes with the page, the others
+    later. The cards' keys start with key_prefix."""
+    return (
+        f'{HEAD}{NAVIGATION}<button aria-label="Location Italy"></button><p>99+ results</p>'
+        f'<main></main><script>{STREAM_DETAILS}{OPEN_CARDS}</script>'
+        '<div componentkey="SearchResultsMainContent" data-testid="lazy-column">'
+        + _cards(CARDS[:1], key_prefix),
+        _cards(CARDS[1:], key_prefix) + '</div>',
+    )
+
+
+SEARCH = search()
+
+# The details of a job on a page that no longer holds the posting where the scraper looks for it
+CHANGED_DETAILS = '<div data-testid="lazy-column"><h2>About the job</h2><p>Posting</p></div>'

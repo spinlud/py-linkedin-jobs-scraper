@@ -9,7 +9,12 @@ from urllib.parse import urlencode
 
 from ..config import Config
 from ..events import EventBegin, EventMetrics, EventNotFound, Events
-from ..exceptions import CallbackException, InvalidCookieException, LocationResolutionError
+from ..exceptions import (
+    CallbackException,
+    InvalidCookieException,
+    LocationResolutionError,
+    PageStructureError,
+)
 from ..query import Query
 from ..utils.browser import Page, navigate
 from ..utils.browser_errors import BROWSER_ERRORS, BrowserClosedError
@@ -133,10 +138,22 @@ FAST_POLL_INTERVAL = 0.05
 # a page of results does.
 SINGLE_JOB_PANEL_TIMEOUT = 15
 
+# How many jobs in a row may fail, with nothing throttled and the session still held, before the
+# run concludes that LinkedIn's page no longer has the structure it reads. One failure is a job
+# LinkedIn did not serve; a streak of them is every job failing the same way.
+MAX_CONSECUTIVE_JOB_FAILURES = 5
+
+# What a run raises once the page no longer holds what the scraper reads
+PAGE_STRUCTURE_MESSAGE = (
+    "LinkedIn's page structure may have changed, so this version of the scraper cannot read it"
+)
+
 
 class Selectors:
     chatPanel = '.msg-overlay-list-bubble'
     job_cards = f'[role="button"][componentkey^="{JOB_CARD_KEY_PREFIX}"]'
+    # The clickable cards of the results column, whatever key they carry
+    result_cards = '[componentkey="SearchResultsMainContent"] div[role="button"]'
     applyBtn = '[aria-label="Apply on company website"]'
     globalAlertDismissBtn = 'button.artdeco-global-alert__dismiss'
     appShell = '[data-testid="primary-nav"]'
@@ -323,6 +340,11 @@ class Failure(TypedDict):
     error: str
 
 
+# How one job of the results list ended: delivered, passed over without failing, failed, or
+# failed on a session LinkedIn has since cleared
+JobOutcome = Literal['processed', 'ignored', 'failed', 'session-lost']
+
+
 class ApplyLinkFound(TypedDict):
     success: Literal[True]
     apply_link: str
@@ -347,11 +369,27 @@ class PageOfJobs(NamedTuple):
     throttled_resources: tuple[float, int] | None
 
 
-class RunProgress:
-    """How far one search of one location has got: its limit, the jobs it has delivered and the
-    session recoveries it has left. Each run creates its own."""
+class ResourceReading(NamedTuple):
+    """The throttle reading to compare the next one against, and whether LinkedIn refused a
+    request of the document since the previous one."""
 
-    __slots__ = ('is_unlimited', 'limit', 'processed_ids', 'recoveries', 'seen_ids')
+    reading: tuple[float, int] | None
+    refused: bool
+
+
+class RunProgress:
+    """How far one search of one location has got: its limit, the jobs it has delivered, the
+    session recoveries it has left and the jobs that have failed in a row. Each run creates its
+    own."""
+
+    __slots__ = (
+        'failure_streak',
+        'is_unlimited',
+        'limit',
+        'processed_ids',
+        'recoveries',
+        'seen_ids',
+    )
 
     def __init__(self, limit: int) -> None:
         # A limit of 0 means "scrape everything LinkedIn will serve": the loops run without a
@@ -367,6 +405,9 @@ class RunProgress:
         # repeated on the next page is no new result either.
         self.seen_ids: set[str] = set()
         self.recoveries = 0
+        # Jobs failed one after another, across pages, on a session still held and with nothing
+        # throttled
+        self.failure_streak = 0
 
     def wants_more(self, processed: int) -> bool:
         return self.is_unlimited or processed < self.limit
@@ -645,7 +686,7 @@ class AuthenticatedStrategy:
 
     async def _observe_resources(
         self, page: Page, tag: str, baseline: tuple[float, int] | None
-    ) -> tuple[float, int] | None:
+    ) -> ResourceReading:
         """
         Pace the run from what the document's requests came back with
 
@@ -658,28 +699,29 @@ class AuthenticatedStrategy:
         :param page: Page
         :param tag: str
         :param baseline: tuple the previous reading, or None if there has not been one
-        :return: tuple the reading to compare the next one against
+        :return: ResourceReading the reading to compare the next one against, and whether
+                 LinkedIn refused a request since the baseline
         """
 
         reading = await AuthenticatedStrategy._count_throttled_resources(page)
 
         if reading is None:
-            return baseline
+            return ResourceReading(baseline, False)
 
         if baseline is None or reading[0] != baseline[0]:
-            return reading
+            return ResourceReading(reading, False)
 
         if reading[1] < baseline[1]:
             # The same document holding fewer entries than before has cleared its own buffer,
             # which says as little about how the run is going as a document swap does
-            return reading
+            return ResourceReading(reading, False)
 
         if reading[1] > baseline[1]:
             self._slow_down(tag)
-        else:
-            self._speed_up(tag)
+            return ResourceReading(reading, True)
 
-        return reading
+        self._speed_up(tag)
+        return ResourceReading(reading, False)
 
     @staticmethod
     async def _wait_for_session(page: Page, timeout: float = SESSION_WAIT_TIMEOUT) -> str | None:
@@ -856,8 +898,8 @@ class AuthenticatedStrategy:
     @staticmethod
     async def _wait_for_container(page: Page, timeout: float = CONTAINER_WAIT_TIMEOUT) -> bool:
         """
-        Wait for the results page to render: a job card, or the results count of a search
-        that matched nothing
+        Wait for the results page to render: a job card, a card of the results column whatever
+        its key, or the results count of a search that matched nothing
         :param page: Page
         :param timeout: float
         :return: bool
@@ -871,7 +913,7 @@ class AuthenticatedStrategy:
                     await run_script(
                         page,
                         '(selector) => !!document.querySelector(selector)',
-                        Selectors.job_cards,
+                        f'{Selectors.job_cards}, {Selectors.result_cards}',
                         deadline.script_timeout(),
                     )
                     or await run_script(
@@ -1110,7 +1152,7 @@ class AuthenticatedStrategy:
 
     async def _emit_begin(
         self, page: Page, tag: str, location: str, resolved_location: str
-    ) -> None:
+    ) -> int | None:
         """
         Emit the BEGIN event carrying LinkedIn's total result count
 
@@ -1121,7 +1163,7 @@ class AuthenticatedStrategy:
         :param tag: str
         :param location: str the location the search was asked for
         :param resolved_location: str
-        :return: None
+        :return: int the total reported, or None when it could not be read
         """
 
         try:
@@ -1141,6 +1183,8 @@ class AuthenticatedStrategy:
                 resolved_location=resolved_location,
             ),
         )
+
+        return total.total
 
     @staticmethod
     async def _get_job_ids(page: Page, timeout: float = SCRIPT_TIMEOUT) -> list[str] | None:
@@ -1219,6 +1263,60 @@ class AuthenticatedStrategy:
             debug(tag, await AuthenticatedStrategy._describe_page(page))
 
         return job_ids
+
+    @staticmethod
+    async def _require_readable_cards(
+        page: Page, tag: str, job_ids: list[str] | None, pagination_index: int, total: int | None
+    ) -> None:
+        """
+        Fail the run when a results page shows jobs yet none of their ids could be read
+
+        Job ids come from one key on each card. Without this, a page whose cards dropped that key
+        reads as a search that matched nothing, and the run ends cleanly with no result. Only a
+        signed-in LinkedIn page that was not throttled is judged: anywhere else an empty list is
+        what the page holds.
+
+        :param page: Page
+        :param tag: str
+        :param job_ids: list[str] | None the ids read, None when the list could not be read
+        :param pagination_index: int
+        :param total: int | None the total the search reported, None when it could not be read
+        :return: None
+        :raises PageStructureError: when no id was read and the results column holds cards, or
+            the first page reported results
+        """
+
+        if job_ids != []:
+            return
+
+        # A page past the end of the results reports the total of the whole search, so the
+        # total speaks for the first page only
+        reported_results = pagination_index == 0 and total is not None and total > 0
+
+        try:
+            has_cards = bool(
+                await run_script(
+                    page, '(selector) => !!document.querySelector(selector)', Selectors.result_cards
+                )
+            )
+        except BROWSER_ERRORS:
+            has_cards = False
+
+        if not has_cards and not reported_results:
+            return
+
+        if (
+            not await is_on_linkedin(page)
+            or await AuthenticatedStrategy._is_session_lost(page)
+            or await AuthenticatedStrategy._is_guest_page(page)
+            or await AuthenticatedStrategy._is_throttled(page)
+        ):
+            return
+
+        debug(tag, await AuthenticatedStrategy._describe_page(page))
+        raise PageStructureError(
+            f'{PAGE_STRUCTURE_MESSAGE}: the results page shows jobs but no job id could be read'
+        )
 
     @staticmethod
     def _ends_results(tag: str, progress: RunProgress, job_ids: list[str]) -> bool:
@@ -1855,7 +1953,7 @@ class AuthenticatedStrategy:
         job_index: int,
         metrics: EventMetrics,
         processed_ids: set[str],
-    ) -> bool:
+    ) -> JobOutcome:
         """
         Scrape one job of the results list and report how it ended
         :param page: Page
@@ -1867,7 +1965,7 @@ class AuthenticatedStrategy:
         :param job_index: int position of the job on its page
         :param metrics: EventMetrics counts of this location, updated in place
         :param processed_ids: set[str] ids delivered for this location, updated in place
-        :return: bool whether the session was found lost after the job failed
+        :return: JobOutcome 'session-lost' when the job failed on a session LinkedIn has cleared
         """
 
         try:
@@ -1879,12 +1977,12 @@ class AuthenticatedStrategy:
                 # thrown away, so there is no job here to have failed
                 if load_card_result['missing']:
                     debug(tag, load_card_result['error'])
-                    return False
+                    return 'ignored'
 
                 error(tag, load_card_result['error'], exc_info=False)
                 info(tag, 'Failed to process')
                 metrics.failed += 1
-                return await AuthenticatedStrategy._is_session_lost(page)
+                return await AuthenticatedStrategy._failed_outcome(page)
 
             card = await run_script(
                 page, READ_JOB_CARD_SCRIPT, [get_job_card_selector(job_id), job_id]
@@ -1892,7 +1990,7 @@ class AuthenticatedStrategy:
 
             if not card:
                 debug(tag, f'Job {job_id} is no longer in the results list')
-                return False
+                return 'ignored'
 
             job = parse_job_record(read_job_record(card))
 
@@ -1900,7 +1998,7 @@ class AuthenticatedStrategy:
             if query.options.skip_promoted_jobs and job.promoted:
                 info(tag, 'Skipped because promoted')
                 metrics.skipped += 1
-                return False
+                return 'ignored'
 
             # Opening the card loads its detail panel, which is what LinkedIn fetches
             # per job, and so what a throttle shows up on
@@ -1919,7 +2017,7 @@ class AuthenticatedStrategy:
                 error(tag, 'Timeout on loading job details', exc_info=False)
                 info(tag, 'Failed to process')
                 metrics.failed += 1
-                return await AuthenticatedStrategy._is_session_lost(page)
+                return await AuthenticatedStrategy._failed_outcome(page)
 
             details = parse_job_details(raw_details, datetime.now())
             data = job.event_data(
@@ -1951,7 +2049,7 @@ class AuthenticatedStrategy:
 
             # Every remaining job of this page would fail the same way, so a lost
             # session leaves the page to the pagination loop, which rebuilds it
-            session_lost = await AuthenticatedStrategy._is_session_lost(page)
+            outcome = await AuthenticatedStrategy._failed_outcome(page)
 
             try:
                 error(tag, e, traceback.format_exc())
@@ -1960,9 +2058,41 @@ class AuthenticatedStrategy:
                 info(tag, 'Failed to process')
                 metrics.failed += 1
 
-            return session_lost
+            return outcome
 
-        return False
+        return 'processed'
+
+    @staticmethod
+    async def _failed_outcome(page: Page) -> JobOutcome:
+        """
+        Say whether a job that failed did so on a session LinkedIn has cleared
+        :param page: Page
+        :return: JobOutcome
+        """
+
+        return 'session-lost' if await AuthenticatedStrategy._is_session_lost(page) else 'failed'
+
+    @staticmethod
+    async def _count_failure(page: Page, tag: str, progress: RunProgress) -> None:
+        """
+        Add a failed job to the streak, ending the run once the streak is long enough to mean
+        that the page has changed rather than that a job was not served
+        :param page: Page
+        :param tag: str
+        :param progress: RunProgress holding the streak, updated in place
+        :return: None
+        :raises PageStructureError: when MAX_CONSECUTIVE_JOB_FAILURES jobs failed in a row
+        """
+
+        progress.failure_streak += 1
+
+        if progress.failure_streak < MAX_CONSECUTIVE_JOB_FAILURES:
+            return
+
+        debug(tag, await AuthenticatedStrategy._describe_page(page))
+        raise PageStructureError(
+            f'{PAGE_STRUCTURE_MESSAGE}: {progress.failure_streak} jobs in a row failed'
+        )
 
     async def _reopen_with_new_session(
         self,
@@ -1992,7 +2122,13 @@ class AuthenticatedStrategy:
 
         # Every credential is tried again here, and the page is opened once more with
         # whatever session comes out of it
-        return await self._open_results(page, tag, url, has_profile)
+        if not await self._open_results(page, tag, url, has_profile):
+            return False
+
+        # A rebuilt session starts the streak over: the jobs before it may have failed on the
+        # session it replaces
+        progress.failure_streak = 0
+        return True
 
     async def _scrape_page_of_jobs(
         self,
@@ -2019,6 +2155,7 @@ class AuthenticatedStrategy:
         :param progress: RunProgress of this location, updated in place
         :param throttled_resources: tuple[float, int] | None the last throttle reading
         :return: PageOfJobs
+        :raises PageStructureError: when MAX_CONSECUTIVE_JOB_FAILURES jobs failed in a row
         """
 
         job_tag = f'[{query.query}][{location}]'
@@ -2044,7 +2181,7 @@ class AuthenticatedStrategy:
 
             await AuthenticatedStrategy._close_stray_tabs(page, job_tag)
 
-            session_lost = await self._scrape_listed_job(
+            outcome = await self._scrape_listed_job(
                 page,
                 job_tag,
                 query,
@@ -2060,10 +2197,17 @@ class AuthenticatedStrategy:
             # details is exactly the throttle this is here to notice, and it leaves through
             # the failure paths rather than the successful one. A job the caller stopped asks
             # the page nothing more.
-            throttled_resources = await self._observe_resources(page, job_tag, throttled_resources)
+            observed = await self._observe_resources(page, job_tag, throttled_resources)
+            throttled_resources = observed.reading
 
-            if session_lost:
+            if outcome == 'processed':
+                progress.failure_streak = 0
+            elif outcome == 'session-lost':
+                session_lost = True
                 break
+            # A job LinkedIn refused to serve was throttled, which says nothing about the page
+            elif outcome == 'failed' and not observed.refused:
+                await AuthenticatedStrategy._count_failure(page, job_tag, progress)
 
         return PageOfJobs(next_index, session_lost, throttled_resources)
 
@@ -2123,6 +2267,8 @@ class AuthenticatedStrategy:
         # BEGIN carries the total result count and must fire exactly once per location, so it
         # is guarded against the re-entry that a mid-run session recovery causes.
         begin_emitted = False
+        # The total the first page of results reported, None when it could not be read
+        total: int | None = None
 
         # Pagination loop
         while progress.wants_more(metrics.processed):
@@ -2152,7 +2298,11 @@ class AuthenticatedStrategy:
 
             if not begin_emitted:
                 begin_emitted = True
-                await self._emit_begin(page, tag, location, resolved_location)
+                total = await self._emit_begin(page, tag, location, resolved_location)
+
+            await AuthenticatedStrategy._require_readable_cards(
+                page, tag, job_ids, pagination_index, total
+            )
 
             if job_ids is None or AuthenticatedStrategy._ends_results(tag, progress, job_ids):
                 break

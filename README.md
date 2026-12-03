@@ -191,7 +191,7 @@ accepted on every subcommand, before or after it.
 | Code | Meaning |
 | --- | --- |
 | `0` | Success |
-| `1` | Generic error |
+| `1` | Generic error, including `PageStructureError` |
 | `2` | Invalid session: the Chrome profile is missing or empty, no usable session in the profile or from the cookies, or LinkedIn refused it |
 | `3` | Job not found (`job`) |
 | `130` | `login` interrupted with Ctrl-C |
@@ -279,6 +279,11 @@ queries = [
 
 scraper.run(queries)  # The queries run one after another, each in its own browser
 ```
+
+A run raises `PageStructureError` and stops, skipping its remaining locations and queries, when
+LinkedIn's page no longer has the structure the scraper reads: 5 jobs in a row fail with the
+session held and nothing throttled, or a results page shows jobs but none of their ids can be read.
+No `ERROR` or `END` event is emitted for it.
 
 #### Chrome flags
 
