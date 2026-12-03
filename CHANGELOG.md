@@ -3,6 +3,12 @@
 Notable releases of `linkedin-jobs-scraper` are recorded here, in the format of
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [10.0.1] - 2026-12-03
+
+### Changed
+
+- README: shorter Requirements section.
+
 ## [10.0.0] - 2026-12-03
 
 ### Added

@@ -52,19 +52,8 @@
 
 
 ## Requirements
-- [Google Chrome](https://www.google.com/chrome/), installed where it installs by default
+- [Google Chrome](https://www.google.com/chrome/) - if installed in a non-default location, pass it with `chrome_path` (CLI `--chrome-path`)
 - Python >= 3.10
-- A LinkedIn account whose interface language is **English** (Settings & Privacy > Account
-  preferences > Language)
-
-The scraper reads LinkedIn's English text for dates, applicant counts, company sizes, Easy Apply and
-promoted jobs. In another language those fields come back empty without an error, so a run logs a
-warning once when a signed in page is not in English. A signed in page follows the account's
-preference, so Chrome's `--lang` cannot change it.
-
-The scraper drives your installed Chrome through [Patchright](https://github.com/Kaliiiiiiiiii-Vinyzu/patchright-python),
-which comes with the package: there is no driver or browser to download. A Chrome installed
-elsewhere is passed with `chrome_path` (CLI `--chrome-path`).
 
 
 ## Installation
