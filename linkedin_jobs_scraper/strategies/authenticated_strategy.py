@@ -371,10 +371,11 @@ class PageOfJobs(NamedTuple):
 
 class ResourceReading(NamedTuple):
     """The throttle reading to compare the next one against, and whether LinkedIn refused a
-    request of the document since the previous one."""
+    request of the document since the previous one: None when the two readings cannot be
+    compared."""
 
     reading: tuple[float, int] | None
-    refused: bool
+    refused: bool | None
 
 
 class RunProgress:
@@ -427,6 +428,17 @@ class RunProgress:
         # LinkedIn stops serving results past MAX_RESULTS_CEILING, so no run advances start
         # beyond it.
         return pagination_index * PAGINATION_SIZE >= MAX_RESULTS_CEILING
+
+    def record_failure(self) -> bool:
+        """
+        Add a failed job to the streak
+        :return: bool True once MAX_CONSECUTIVE_JOB_FAILURES jobs have failed in a row
+        """
+        self.failure_streak += 1
+        return self.failure_streak >= MAX_CONSECUTIVE_JOB_FAILURES
+
+    def reset_failures(self) -> None:
+        self.failure_streak = 0
 
     def spend_recovery(self) -> bool:
         """
@@ -700,21 +712,21 @@ class AuthenticatedStrategy:
         :param tag: str
         :param baseline: tuple the previous reading, or None if there has not been one
         :return: ResourceReading the reading to compare the next one against, and whether
-                 LinkedIn refused a request since the baseline
+                 LinkedIn refused a request since the baseline, None when nothing can be said
         """
 
         reading = await AuthenticatedStrategy._count_throttled_resources(page)
 
         if reading is None:
-            return ResourceReading(baseline, False)
+            return ResourceReading(baseline, None)
 
         if baseline is None or reading[0] != baseline[0]:
-            return ResourceReading(reading, False)
+            return ResourceReading(reading, None)
 
         if reading[1] < baseline[1]:
             # The same document holding fewer entries than before has cleared its own buffer,
             # which says as little about how the run is going as a document swap does
-            return ResourceReading(reading, False)
+            return ResourceReading(reading, None)
 
         if reading[1] > baseline[1]:
             self._slow_down(tag)
@@ -2084,14 +2096,12 @@ class AuthenticatedStrategy:
         :raises PageStructureError: when MAX_CONSECUTIVE_JOB_FAILURES jobs failed in a row
         """
 
-        progress.failure_streak += 1
-
-        if progress.failure_streak < MAX_CONSECUTIVE_JOB_FAILURES:
+        if not progress.record_failure():
             return
 
         debug(tag, await AuthenticatedStrategy._describe_page(page))
         raise PageStructureError(
-            f'{PAGE_STRUCTURE_MESSAGE}: {progress.failure_streak} jobs in a row failed'
+            f'{PAGE_STRUCTURE_MESSAGE}: {MAX_CONSECUTIVE_JOB_FAILURES} jobs in a row failed'
         )
 
     async def _reopen_with_new_session(
@@ -2127,7 +2137,7 @@ class AuthenticatedStrategy:
 
         # A rebuilt session starts the streak over: the jobs before it may have failed on the
         # session it replaces
-        progress.failure_streak = 0
+        progress.reset_failures()
         return True
 
     async def _scrape_page_of_jobs(
@@ -2161,6 +2171,13 @@ class AuthenticatedStrategy:
         job_tag = f'[{query.query}][{location}]'
         next_index = 0
         session_lost = False
+
+        # A page opened since the last reading is a document of its own, so its first job is
+        # compared against this one. What the document was refused before it says nothing about
+        # any job.
+        baseline = await AuthenticatedStrategy._count_throttled_resources(page)
+        if baseline is not None:
+            throttled_resources = baseline
 
         # Jobs loop
         while progress.wants_more(metrics.processed) and next_index < len(job_ids):
@@ -2201,12 +2218,13 @@ class AuthenticatedStrategy:
             throttled_resources = observed.reading
 
             if outcome == 'processed':
-                progress.failure_streak = 0
+                progress.reset_failures()
             elif outcome == 'session-lost':
                 session_lost = True
                 break
-            # A job LinkedIn refused to serve was throttled, which says nothing about the page
-            elif outcome == 'failed' and not observed.refused:
+            # A job LinkedIn refused to serve was throttled, which says nothing about the page,
+            # and a job nothing can be said about is not held against it either
+            elif outcome == 'failed' and observed.refused is False:
                 await AuthenticatedStrategy._count_failure(page, job_tag, progress)
 
         return PageOfJobs(next_index, session_lost, throttled_resources)

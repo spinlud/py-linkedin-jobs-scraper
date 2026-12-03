@@ -15,7 +15,7 @@ import pytest
 from linkedin_jobs_scraper.config import Config
 from linkedin_jobs_scraper.events import EventMetrics, Events
 from linkedin_jobs_scraper.exceptions import PageStructureError
-from linkedin_jobs_scraper.query import Query, QueryOptions
+from linkedin_jobs_scraper.query import Location, Query, QueryOptions
 from linkedin_jobs_scraper.strategies import AuthenticatedStrategy, authenticated_strategy
 from linkedin_jobs_scraper.strategies.authenticated_strategy import (
     GET_JOB_IDS_SCRIPT,
@@ -49,6 +49,9 @@ class StructurePage(FakePage):
       are asked for
     - 'lost-once': LinkedIn clears the session the first time its details are asked for, and they
       render once a session is back
+
+    Each navigation loads a new document, with a time origin of its own and an empty resource
+    timing buffer. With timings_readable False the buffer cannot be read.
     """
 
     def __init__(
@@ -66,7 +69,14 @@ class StructurePage(FakePage):
         self.guest = False
         self.status: int | None = None
         self.refused = 0
+        self.time_origin = 1.0
+        self.timings_readable = True
         self.lost: set[str] = set()
+
+    def navigate(self, url: str) -> None:
+        super().navigate(url)
+        self.time_origin += 1
+        self.refused = 0
 
     def job_ids(self) -> list[str]:
         start = int(parse_qs(urlsplit(self.url).query).get('start', ['0'])[0])
@@ -84,7 +94,7 @@ class StructurePage(FakePage):
         if '!document.querySelector(appShell) &&' in script:
             return self.guest
         if 'performance.timeOrigin' in script:
-            return [1.0, self.refused]
+            return [self.time_origin, self.refused] if self.timings_readable else None
         if 'navigation.responseStatus : null;' in script:
             return self.status
         if "'rendered'" in script:
@@ -370,3 +380,62 @@ def test_the_cli_reports_a_changed_page_once_and_exits_with_1(
         "error: LinkedIn's page structure may have changed, so this version of the scraper "
         'cannot read it: the results page shows jobs but no job id could be read'
     ]
+
+
+# --- what LinkedIn refused, on each document -------------------------------
+
+
+def test_a_refused_first_job_of_the_run_does_not_add_to_the_streak(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    failing = _ids('100', MAX_CONSECUTIVE_JOB_FAILURES - 1)
+    jobs = dict.fromkeys(failing, 'details-timeout') | {'1': 'throttled'}
+    search = Search(monkeypatch, StructurePage([['1', *failing]], jobs))
+
+    search.run()
+
+    assert search.events[-1] is Events.END
+    assert search.metrics[0].failed == MAX_CONSECUTIVE_JOB_FAILURES
+
+
+def test_a_refused_first_job_of_the_next_page_does_not_add_to_the_streak(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    failing = _ids('100', MAX_CONSECUTIVE_JOB_FAILURES - 1)
+    jobs = dict.fromkeys(failing, 'details-timeout') | {'1': 'throttled'}
+    search = Search(monkeypatch, StructurePage([failing, ['1']], jobs))
+
+    search.run()
+
+    assert search.events[-1] is Events.END
+    assert [metrics.failed for metrics in search.metrics] == [4, 5]
+
+
+def test_jobs_failing_where_refusals_cannot_be_read_do_not_add_to_the_streak(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    failing = _ids('100', 2 * MAX_CONSECUTIVE_JOB_FAILURES)
+    page = StructurePage([failing], dict.fromkeys(failing, 'details-timeout'))
+    page.timings_readable = False
+    search = Search(monkeypatch, page)
+
+    search.run()
+
+    assert search.events[-1] is Events.END
+    assert search.metrics[0].failed == len(failing)
+
+
+def test_a_changed_page_ends_every_location_and_query_left(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    search = Search(monkeypatch, StructurePage([[]], total='', result_cards=True))
+    locations: list[str | Location] = ['103350119', '101165590']
+    queries = [
+        Query(query=query, options=QueryOptions(locations=locations, limit=10))
+        for query in ('engineer', 'designer')
+    ]
+
+    with pytest.raises(PageStructureError):
+        search.scraper.run(queries)
+
+    assert search.events == [Events.BEGIN]
