@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "linkedin-jobs-scraper"
-version = "10.0.0"
+version = "10.0.1"
 description = "Scrape public available jobs on Linkedin using headless browser"
 readme = "README.md"
 authors = [{ name = "spinlud", email = "ludovico.fabbri@gmail.com" }]
