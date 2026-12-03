@@ -17,6 +17,9 @@ Notable releases of `linkedin-jobs-scraper` are recorded here, in the format of
 - A `proxy` URL parameter of `LinkedinScraper` and `sign_in`, and `--proxy` with `LI_PROXY` as its
   fallback on the CLI. Its credentials are never printed; a proxy that refuses them raises
   `ProxyAuthenticationError`.
+- A warning, once a run, when the signed in account shows LinkedIn in another language than
+  English. The README now requires an English interface: other languages leave fields read from
+  LinkedIn's text empty.
 
 ### Changed
 
@@ -57,6 +60,15 @@ Notable releases of `linkedin-jobs-scraper` are recorded here, in the format of
 - Every job ended in "Timeout on loading job details": LinkedIn no longer keys the "About the
   job" section by the job id. It is found as the posting in the column holding a link to the job,
   whatever the account's language.
+- LinkedIn's new logged out home and sign in pages are recognised as logged out again: they no
+  longer carry the classes the scraper looked for, so a session refused onto them skipped the
+  location instead of authenticating again. A sign in path counts only in the url's path, never
+  in its query string, and the signed in navigation is recognised by more than one anchor.
+- The company of a job (its employee count) is found by its link, not by a key built from the
+  job id, and a company bio arriving before the posting on the single job page is no longer read
+  as the job description.
+- The location applied to a search is read from the location control's text, which does not
+  depend on the English "Location" label.
 - A page that navigates off LinkedIn while the session is checked is no longer taken for a lost
   session, which made the run authenticate again.
 - A search with a `limit` stops paginating when LinkedIn repeats its last page of results, or at

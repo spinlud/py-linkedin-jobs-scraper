@@ -467,6 +467,8 @@ class LinkedinScraper:
 
         await self._prepare_session()
 
+        self._strategy.start_run()
+
         async with self._failures_reported(tag), self._browser() as page:
             await self._strategy.scrape_job(page, job_id, apply_link)
             await self._emit_refreshed_session(page)
@@ -521,6 +523,8 @@ class LinkedinScraper:
             query.merge_options(global_options)
 
         await self._prepare_session()
+
+        self._strategy.start_run()
 
         for query in queries:
             await self._run(query)

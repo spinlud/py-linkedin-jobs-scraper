@@ -53,3 +53,44 @@ def test_the_details_are_read_whatever_the_accounts_language(linkedin: FakeLinke
 
     assert details is not None
     assert 'Lexroom is building the AI platform' in details['description_text']
+
+
+def _read_details_in(html: str, job_id: str) -> RawJobDetails | None:
+    async def run() -> RawJobDetails | None:
+        async with open_browser() as page:
+            await page.set_content(html)
+            return await AuthenticatedStrategy._read_job_details(page, job_id, timeout=2)
+
+    return asyncio.run(run())
+
+
+def test_the_company_is_read_from_its_section_whatever_its_key(linkedin: FakeLinkedin) -> None:
+    details = read_details_on_panel_of(SHOWN, SHOWN)
+
+    assert details is not None
+    assert '201-500 employees' in details['company_texts']
+    assert 'JobDetails_AboutTheCompany' not in pages.job_details(SHOWN)
+
+
+def test_a_posting_linking_to_a_company_is_still_the_job_description() -> None:
+    link = '<a href="https://www.linkedin.com/company/partner-co/">Partner Co</a>'
+    html = pages.job_details(SHOWN, company_bio=True).replace(
+        '<p class="x">', f'<p class="x">We work with {link}. '
+    )
+
+    details = _read_details_in(html, SHOWN)
+
+    assert details is not None
+    assert 'We work with Partner Co.' in details['description_text']
+    assert pages.COMPANY_BIO not in details['description_text']
+    assert '201-500 employees' in details['company_texts']
+
+
+def test_a_company_bio_alone_is_not_taken_for_the_job_description() -> None:
+    # The company's section has arrived, the posting has not
+    html = pages.job_details(SHOWN, company_bio=True).replace(
+        'Lexroom is building the AI platform where legal work gets done.', ''
+    )
+    html = html.replace('<div data-testid="expandable-text-box"><div>', '<div><div>', 1)
+
+    assert _read_details_in(html, SHOWN) is None

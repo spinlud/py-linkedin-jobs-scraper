@@ -2,7 +2,7 @@
 
 LinkedIn drops a free-text `location=` parameter, and its typeahead endpoint is a React
 Server Components action with an opaque body that a plain replay answers with HTTP 500. So
-a name is resolved the way a person does it: open the "Location <current>" control, type
+a name is resolved the way a person does it: open the control naming the current location, type
 the name, and read the `geoId` of the first suggestion from its href. No suggestion is
 clicked, so the resolution itself does not search anything.
 """
@@ -20,8 +20,11 @@ from .url import get_query_params
 
 
 class LocationSelectors:
-    # The control's aria-label is "Location " followed by the location on screen
-    control = '[aria-label^="Location "]'
+    # The control naming the location on screen, beside the results count in the results
+    # header. The header's other buttons open info dialogs.
+    control = (
+        '[componentkey="searchResultsHeaderComponent"] div[role="button"]:not([aria-haspopup])'
+    )
     text_editor = '[componentkey="LocationTypeahead_TextEditor"]'
     suggestions = '[componentkey="semanticSearchBoxLocationList"]'
 
@@ -71,32 +74,19 @@ class PickedLocation(NamedTuple):
     label: str
 
 
-CONTROL_LABEL_PREFIX = 'Location '
-
 # LinkedIn's new search page offers no worldwide search: every way of asking for one leaves
 # the account's remembered location applied, and the picker suggests nothing for the name.
 WORLDWIDE = 'Worldwide'
 
-READ_CONTROL_LABEL_SCRIPT = r"""(selector) => {
+# The control's text is the location's name, in a paragraph between its two icons
+READ_CONTROL_TEXT_SCRIPT = r"""(selector) => {
     const control = document.querySelector(selector);
-    return control ? control.getAttribute('aria-label') : null;
+    return control ? ((control.querySelector('p') || control).innerText || '') : null;
 }"""
 
 
 def is_worldwide(name: str) -> bool:
     return name.strip().lower() == WORLDWIDE.lower()
-
-
-def applied_location_name(label: str | None) -> str:
-    """
-    The location named by the control's aria-label ("Location <name>"), '' when it names none
-    :param label: str | None
-    :return: str
-    """
-    text = (label or '').strip() + ' '
-    if not text.startswith(CONTROL_LABEL_PREFIX):
-        return ''
-    return text[len(CONTROL_LABEL_PREFIX) :].strip()
 
 
 def _first_segment(name: str) -> str:
@@ -125,16 +115,16 @@ async def read_applied_location(page: Page, timeout: float = APPLIED_LOCATION_TI
     deadline = Deadline(timeout)
     while True:
         try:
-            label = await run_script(
+            text = await run_script(
                 page,
-                READ_CONTROL_LABEL_SCRIPT,
+                READ_CONTROL_TEXT_SCRIPT,
                 LocationSelectors.control,
                 deadline.script_timeout(),
             )
         except BROWSER_ERRORS:
             # The document is being replaced
-            label = None
-        name = applied_location_name(as_str(label or '', 'aria-label'))
+            text = None
+        name = ' '.join(as_str(text or '', 'location control').split())
         if name or deadline.is_past():
             return name
         await asyncio.sleep(POLL_INTERVAL)

@@ -18,6 +18,7 @@ from linkedin_jobs_scraper.query import Query, QueryOptions
 from linkedin_jobs_scraper.utils.browser import Error
 from linkedin_jobs_scraper.utils.constants import FEED_URL
 from linkedin_jobs_scraper.utils.job_record import RawJobRecord
+from linkedin_jobs_scraper.utils.session import is_sign_in_path
 
 from .test_job_events import (
     JOB_IDS,
@@ -466,3 +467,31 @@ def test_a_throttled_feed_does_not_end_the_run_as_a_refused_session(run: Run) ->
     assert outcome.error is None
     assert outcome.invalid_sessions == 0
     assert browser.searches == 0
+
+
+@pytest.mark.parametrize(
+    'url',
+    [
+        'https://www.linkedin.com/login/',
+        'https://www.linkedin.com/login?session_redirect=%2Fjobs%2F',
+        'https://www.linkedin.com/uas/login?trk=guest',
+        'https://www.linkedin.com/checkpoint/lg/login-submit',
+        'https://www.linkedin.com/authwall?trk=bf',
+    ],
+)
+def test_a_sign_in_path_is_recognised(url: str) -> None:
+    assert is_sign_in_path(url)
+
+
+@pytest.mark.parametrize(
+    'url',
+    [
+        'https://www.linkedin.com/',
+        'https://www.linkedin.com/jobs/search-results/?keywords=login',
+        'https://www.linkedin.com/feed/?session_redirect=%2Flogin',
+        'https://www.linkedin.com/feed/?next=/authwall',
+        'https://www.linkedin.com/company/login-ltd/',
+    ],
+)
+def test_a_sign_in_path_in_the_query_string_or_deeper_is_not_one(url: str) -> None:
+    assert not is_sign_in_path(url)

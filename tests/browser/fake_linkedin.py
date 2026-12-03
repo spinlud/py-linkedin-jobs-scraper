@@ -24,6 +24,11 @@ SLOW_PATH = '/slow/'
 SLOW_DELAY = 3
 # A page answering with li_at expired, as LinkedIn retires a session
 SIGN_OUT_PATH = '/signed-out/'
+# LinkedIn's sign in page, whoever asks for it
+SIGN_IN_PATH = '/login/'
+# A page showing nothing but its path, on a sign in path and on another one
+BARE_SIGN_IN_PATH = '/checkpoint/lg/login'
+BARE_PATH = '/bare/'
 
 
 class Request(NamedTuple):
@@ -37,6 +42,8 @@ class FakeLinkedin:
         self.requests: list[Request] = []
         # Ids of the jobs whose details are refused the first time they are asked for
         self.throttled_once: set[str] = set()
+        # The language of the signed in account, which its pages are rendered in
+        self.lang = 'en'
 
         class Handler(BaseHTTPRequestHandler):
             # Ends the connections Chrome opens ahead of need and never uses
@@ -92,7 +99,7 @@ class FakeLinkedin:
             for index, part in enumerate(parts):
                 if index:
                     sleep(0.7)
-                handler.wfile.write(part.encode())
+                handler.wfile.write(part.replace(pages.HEAD, pages.head(self.lang)).encode())
         except OSError:
             # The browser left the page before the end of it
             pass
@@ -102,8 +109,17 @@ class FakeLinkedin:
         path = urlsplit(url).path
         query = parse_qs(urlsplit(url).query)
 
+        session = SimpleCookie(cookie).get('li_at')
+        is_signed_in = session is not None and session.value == SESSION
+
         if path in ('/', SLOW_PATH):
-            return 200, (pages.HOME,)
+            return 200, (pages.HOME if is_signed_in else pages.GUEST_HOME,)
+
+        if path == SIGN_IN_PATH:
+            return 200, (pages.SIGN_IN,)
+
+        if path in (BARE_SIGN_IN_PATH, BARE_PATH):
+            return 200, (pages.HEAD,)
 
         if path == THROTTLED_PATH:
             return 429, ()
@@ -111,8 +127,7 @@ class FakeLinkedin:
         if path == SIGN_OUT_PATH:
             return 200, (pages.SIGNED_OUT,)
 
-        session = SimpleCookie(cookie).get('li_at')
-        if session is None or session.value != SESSION:
+        if not is_signed_in:
             return 200, (pages.SIGNED_OUT,)
 
         if path == '/jobs/search-results/' and query.get('start') == ['0']:

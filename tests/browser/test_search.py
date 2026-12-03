@@ -1,5 +1,9 @@
 from __future__ import annotations
 
+import logging
+
+import pytest
+
 from linkedin_jobs_scraper import LinkedinScraper
 from linkedin_jobs_scraper.events import EventBegin, EventData, Events
 from linkedin_jobs_scraper.filters import OnSiteOrRemoteFilters, TimeFilters, TypeFilters
@@ -134,3 +138,22 @@ def test_a_search_skips_promoted_jobs_and_slows_down_when_refused(linkedin: Fake
         '/fake/details/4493630969',
         '/fake/details/4493630969',
     ]
+
+
+LANGUAGE_WARNING = 'not English'
+
+
+@pytest.mark.parametrize('lang, warnings', [('en', 0), ('it', 1)])
+def test_a_search_warns_once_when_the_account_is_not_in_english(
+    linkedin: FakeLinkedin, caplog: pytest.LogCaptureFixture, lang: str, warnings: int
+) -> None:
+    # The home page opened before signing in is in the visitor's language, Italian here,
+    # whatever the account's
+    linkedin.lang = lang
+    scraper = LinkedinScraper(slow_mo=0.2)
+
+    options = QueryOptions(locations=['103350119', '103350119'], limit=1)
+    with caplog.at_level(logging.WARNING):
+        scraper.run(Query(query='engineer', options=options))
+
+    assert sum(LANGUAGE_WARNING in message for message in caplog.messages) == warnings

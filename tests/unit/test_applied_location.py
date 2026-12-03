@@ -1,26 +1,45 @@
+import asyncio
+
 import pytest
 
 from linkedin_jobs_scraper.utils.location_picker import (
-    applied_location_name,
+    READ_CONTROL_TEXT_SCRIPT,
     is_worldwide,
     location_matches,
+    read_applied_location,
 )
+from tests.unit.test_job_events import FakePage
+
+
+class ControlPage(FakePage):
+    """A results page whose location control reads as text."""
+
+    def __init__(self, text: str | None) -> None:
+        super().__init__()
+        self.text = text
+
+    def answer(self, script: str, arg: object) -> object:
+        if script == READ_CONTROL_TEXT_SCRIPT:
+            return self.text
+        return super().answer(script, arg)
 
 
 @pytest.mark.parametrize(
-    'label, name',
+    'text, name',
     [
-        ('Location San Francisco Bay Area', 'San Francisco Bay Area'),
-        ('Location Italy', 'Italy'),
-        ('  Location Germany ', 'Germany'),
-        ('Location ', ''),
+        # The control's paragraph as captured live, whatever the interface's language
+        ('United States', 'United States'),
+        ('San Francisco Bay Area', 'San Francisco Bay Area'),
+        ('\n  Rome,\u00a0Latium,\tItaly \n', 'Rome, Latium, Italy'),
+        ('   ', ''),
         ('', ''),
         (None, ''),
-        ('Something else', ''),
     ],
 )
-def test_applied_location_name_strips_the_control_prefix(label: str | None, name: str) -> None:
-    assert applied_location_name(label) == name
+def test_the_applied_location_is_the_controls_text(text: str | None, name: str) -> None:
+    applied = asyncio.run(read_applied_location(ControlPage(text), timeout=0))  # type: ignore[arg-type]  # a fake page
+
+    assert applied == name
 
 
 @pytest.mark.parametrize(
