@@ -330,7 +330,7 @@ async def pick_location(page: Page, name: str) -> PickedLocation | None:
             is_shown, picked = _first_shown_suggestion(state, wanted)
         except (PageAnswerError, *BROWSER_ERRORS):
             continue
-        is_read = is_shown
+        is_read = is_read or is_shown
         if picked is not None:
             return picked
 

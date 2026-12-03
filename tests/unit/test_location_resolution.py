@@ -424,6 +424,15 @@ def test_a_picker_read_wrong_for_a_moment_is_read_again(monkeypatch: pytest.Monk
     assert _pick(monkeypatch, page) == GERMANY
 
 
+def test_an_empty_list_read_beside_the_name_stays_no_match_once_unmounted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    empty = {'editor_text': 'Germany', 'suggestions': []}
+    page = PickerPage(suggestions=None, answers=(empty, empty))
+
+    assert _pick(monkeypatch, page) is None
+
+
 def test_an_empty_list_beside_the_name_is_no_match(monkeypatch: pytest.MonkeyPatch) -> None:
     assert _pick(monkeypatch, PickerPage(suggestions=[])) is None
 
