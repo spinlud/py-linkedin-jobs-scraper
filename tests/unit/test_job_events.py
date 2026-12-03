@@ -304,7 +304,8 @@ def test_a_pace_that_cannot_be_read_is_a_warning_and_leaves_the_pace_alone(
     assert errors == []
     assert scraper.pacer.delay == pace
     assert scraper.pacer.throttled_count == 0
-    assert sum('Failed to read the pace' in message for message in caplog.messages) == 2
+    # Once as the page opens, then once after each job
+    assert sum('Failed to read the pace' in message for message in caplog.messages) == 3
 
 
 def test_a_page_status_that_cannot_be_read_does_not_end_a_search_in_error(

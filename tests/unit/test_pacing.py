@@ -82,6 +82,7 @@ def test_a_ceiling_below_the_floor_is_rejected() -> None:
 
 class PacedBrowser(FakePage):
     """Shows one job per reading: the document on screen after that job, and its refused requests.
+    The page reads as its first job's reading when it opens, before any job.
 
     The first `refused_searches` times a page of results is opened, LinkedIn answers with a 429;
     any other page opens.
@@ -91,7 +92,7 @@ class PacedBrowser(FakePage):
         self, readings: Sequence[tuple[float, int] | None], refused_searches: int = 0
     ) -> None:
         super().__init__()
-        self.readings = iter(readings)
+        self.readings = iter([*readings[:1], *readings])
         self.job_ids = [str(4438239210 + index) for index in range(len(readings))]
         self.refused_searches = refused_searches
         self.searches = 0

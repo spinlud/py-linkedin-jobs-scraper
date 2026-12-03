@@ -37,6 +37,10 @@ class FakeLinkedin:
         self.requests: list[Request] = []
         # Ids of the jobs whose details are refused the first time they are asked for
         self.throttled_once: set[str] = set()
+        # The parts of the first page of results
+        self.search: tuple[str, ...] = pages.SEARCH
+        # Whether every job's details come back in a shape the scraper cannot read
+        self.details_changed = False
 
         class Handler(BaseHTTPRequestHandler):
             # Ends the connections Chrome opens ahead of need and never uses
@@ -116,7 +120,7 @@ class FakeLinkedin:
             return 200, (pages.SIGNED_OUT,)
 
         if path == '/jobs/search-results/' and query.get('start') == ['0']:
-            return 200, pages.SEARCH
+            return 200, self.search
 
         job_id = ''.join(filter(str.isdigit, path))
 
@@ -127,6 +131,8 @@ class FakeLinkedin:
             if job_id in self.throttled_once:
                 self.throttled_once.remove(job_id)
                 return 429, ()
+            if self.details_changed:
+                return 200, (pages.CHANGED_DETAILS,)
             return 200, (pages.job_details(job_id),)
 
         return 404, ()

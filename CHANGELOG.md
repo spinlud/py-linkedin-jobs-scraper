@@ -17,6 +17,10 @@ Notable releases of `linkedin-jobs-scraper` are recorded here, in the format of
 - A `proxy` URL parameter of `LinkedinScraper` and `sign_in`, and `--proxy` with `LI_PROXY` as its
   fallback on the CLI. Its credentials are never printed; a proxy that refuses them raises
   `ProxyAuthenticationError`.
+- `PageStructureError`, raised when LinkedIn's page no longer has the structure the scraper reads:
+  5 jobs in a row fail with the session held and nothing throttled, or a results page shows jobs
+  but none of their ids can be read. It ends the run, which used to go on failing every job or
+  report "No jobs found"; the CLI prints it on one line and exits with code `1`.
 
 ### Changed
 

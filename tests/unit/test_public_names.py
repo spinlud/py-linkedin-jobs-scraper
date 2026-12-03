@@ -14,6 +14,7 @@ PUBLIC_NAMES = {
         'CallbackException',
         'InvalidCookieException',
         'LocationResolutionError',
+        'PageStructureError',
         'ProxyAuthenticationError',
         'UnresolvedLocationError',
     },

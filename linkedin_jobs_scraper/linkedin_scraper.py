@@ -13,6 +13,7 @@ from .exceptions import (
     CallbackException,
     InvalidCookieException,
     LocationResolutionError,
+    PageStructureError,
     ProxyAuthenticationError,
     UnresolvedLocationError,
 )
@@ -375,7 +376,12 @@ class LinkedinScraper:
 
         try:
             yield
-        except (CallbackException, InvalidCookieException, ProxyAuthenticationError) as e:
+        except (
+            CallbackException,
+            InvalidCookieException,
+            PageStructureError,
+            ProxyAuthenticationError,
+        ) as e:
             error(tag, e)
             raise
         # ruff: ignore[BLE001] whatever else a query or a single job fails on is an ERROR event
@@ -491,6 +497,7 @@ class LinkedinScraper:
         :param queries: Query | list[Query]
         :param options: QueryOptions | None
         :return: None
+        :raises PageStructureError: when LinkedIn's page no longer has the structure it reads
         """
 
         # Validate input
@@ -532,6 +539,7 @@ class LinkedinScraper:
         :param options: QueryOptions | None
         :return: None
         :raises RuntimeError: when called inside a running event loop
+        :raises PageStructureError: when LinkedIn's page no longer has the structure it reads
         """
 
         require_no_running_loop('run', 'run_async')
