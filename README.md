@@ -416,8 +416,8 @@ LinkedIn ignores a free-text location, so a location is sent as a `geoId`:
 - Any other string (`'Germany'`, `'San Francisco Bay Area'`) is typed into the location picker of
   LinkedIn's search page, and the `geoId` of LinkedIn's first suggestion is used. The match is
   logged at `INFO` (`Location 'Germany' resolved to 'Germany' (geoId 101282230)`), so check it
-  when a name is ambiguous. Each name is looked up once per process. A name LinkedIn has no
-  suggestion for is reported with a warning and that location is skipped; the other locations of
+  when a name is ambiguous. A resolved name is kept for the rest of the process; a name with no
+  suggestion is looked up again on its next search. A name LinkedIn has no suggestion for is reported with a warning and that location is skipped; the other locations of
   the run still scrape.
 
 LinkedIn remembers the last searched location per account, so a run leaves the account's current

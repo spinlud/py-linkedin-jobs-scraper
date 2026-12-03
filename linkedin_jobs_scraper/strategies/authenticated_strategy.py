@@ -1718,7 +1718,8 @@ class AuthenticatedStrategy:
 
     async def resolve_location(self, page: Page, tag: str, name: str) -> PickedLocation | None:
         """
-        Resolve a location name to LinkedIn's first suggestion for it, once per process
+        Resolve a location name to LinkedIn's first suggestion for it; a resolved name is kept
+        for the rest of the process
 
         The picker lives on the search page, so a search without a geoId is opened to reach it,
         which shows the location the account remembers. Nothing is submitted, so that location
@@ -1771,6 +1772,8 @@ class AuthenticatedStrategy:
                 ) from again
 
         if picked is None:
+            # A picker whose page closed under it found no answer
+            AuthenticatedStrategy._require_open(page)
             return None
 
         LOCATION_CACHE.put(name, picked)

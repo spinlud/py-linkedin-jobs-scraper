@@ -203,6 +203,9 @@ async def _open_picker(page: Page) -> None:
     :raises LocationPickerError: when the textbox never appeared
     """
 
+    if await _is_present(page, LocationSelectors.text_editor):
+        return
+
     if not await _wait_for(page, LocationSelectors.control, Deadline(CONTROL_TIMEOUT)):
         raise LocationPickerError('The location control never appeared')
 
@@ -228,7 +231,7 @@ async def _open_picker(page: Page) -> None:
     raise LocationPickerError('The location textbox never appeared')
 
 
-async def _read_picker_state(page: Page, timeout: float = SCRIPT_TIMEOUT) -> PickerState:
+async def _read_picker_state(page: Page, timeout: float) -> PickerState:
     return read_picker_state(
         await run_script(
             page,
@@ -320,17 +323,23 @@ async def pick_location(page: Page, name: str) -> PickedLocation | None:
     await _open_picker(page)
     await _type_name(page, wanted)
 
-    # Only a list read beside the name can say the name matches nothing
+    # Only a list still read beside the name when the time is up can say it matches nothing:
+    # the list shown just after typing can be the one from before it
     is_read = False
     deadline = Deadline(SUGGESTIONS_TIMEOUT)
     while not deadline.is_past():
         await asyncio.sleep(POLL_INTERVAL)
         try:
             state = await _read_picker_state(page, deadline.script_timeout())
-            is_shown, picked = _first_shown_suggestion(state, wanted)
-        except (PageAnswerError, *BROWSER_ERRORS):
+            is_read, picked = _first_shown_suggestion(state, wanted)
+        except PageAnswerError:
+            is_read = False
             continue
-        is_read = is_read or is_shown
+        except BROWSER_ERRORS:
+            if page.is_closed():
+                raise
+            is_read = False
+            continue
         if picked is not None:
             return picked
 

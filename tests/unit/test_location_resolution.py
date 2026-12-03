@@ -240,8 +240,10 @@ class PickerPage:
         shown: tuple[str, ...] = (),
         answers: tuple[object, ...] = (),
         click_errors: tuple[Exception, ...] = (),
+        has_control: bool = True,
     ) -> None:
         self.suggestions = suggestions
+        self.has_control = has_control
         self.lost_clicks = lost_clicks
         self.is_open = is_open
         self.shown = list(shown)
@@ -269,13 +271,14 @@ class PickerPage:
 
     async def evaluate(self, script: str, arg: object = None) -> object:
         if script == location_picker.IS_PRESENT_SCRIPT:
-            return arg == LocationSelectors.control or (
+            return (arg == LocationSelectors.control and self.has_control) or (
                 arg == LocationSelectors.text_editor and self.is_open
             )
         assert script == location_picker.READ_PICKER_STATE_SCRIPT
         if self.answers:
             answer = self.answers.pop(0)
             if isinstance(answer, BaseException):
+                self.closed = 'closed' in str(answer)
                 raise answer
             return answer
         return {
@@ -424,13 +427,73 @@ def test_a_picker_read_wrong_for_a_moment_is_read_again(monkeypatch: pytest.Monk
     assert _pick(monkeypatch, page) == GERMANY
 
 
-def test_an_empty_list_read_beside_the_name_stays_no_match_once_unmounted(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    empty = {'editor_text': 'Germany', 'suggestions': []}
-    page = PickerPage(suggestions=None, answers=(empty, empty))
+READ_BACK = {'editor_text': 'Germany', 'suggestions': UNTYPED}
+# The list just after typing, still the one from before it
+STALE = {'editor_text': 'Germany', 'suggestions': UNTYPED}
+UNMOUNTED = {'editor_text': 'Germany', 'suggestions': None}
+
+
+def test_a_list_unmounted_for_a_moment_is_still_no_match(monkeypatch: pytest.MonkeyPatch) -> None:
+    page = PickerPage(suggestions=[], answers=(READ_BACK, STALE, UNMOUNTED))
 
     assert _pick(monkeypatch, page) is None
+
+
+def test_a_list_unmounted_after_it_was_read_is_a_picker_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    page = PickerPage(suggestions=None, answers=(READ_BACK, STALE))
+
+    with pytest.raises(LocationPickerError, match='suggestions'):
+        _pick(monkeypatch, page)
+
+
+def test_a_textbox_drifting_after_the_list_was_read_is_a_picker_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    page = PickerPage(shown=('Rome',), answers=(READ_BACK, STALE))
+
+    with pytest.raises(LocationPickerError, match='suggestions'):
+        _pick(monkeypatch, page)
+
+
+def test_a_picker_read_wrong_until_the_end_is_a_picker_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    misread = {'editor_text': 1, 'suggestions': []}
+    page = PickerPage(answers=(READ_BACK, STALE, *[misread] * 100))
+
+    with pytest.raises(LocationPickerError, match='suggestions'):
+        _pick(monkeypatch, page)
+
+
+def test_a_page_closing_under_the_suggestions_ends_the_pick_at_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clock = install_fake_clock(monkeypatch)
+    page = PickerPage(answers=(READ_BACK, STALE, Error('Target page has been closed')))
+
+    with pytest.raises(Error, match='closed'):
+        asyncio.run(location_picker.pick_location(page, 'Germany'))  # type: ignore[arg-type]  # a fake page
+    assert clock.now < 1
+
+
+def test_a_closed_page_is_not_waited_on_for_the_control(monkeypatch: pytest.MonkeyPatch) -> None:
+    clock = install_fake_clock(monkeypatch)
+    page = PickerPage()
+    page.closed = True
+
+    with pytest.raises(LocationPickerError, match='control never appeared'):
+        asyncio.run(location_picker.pick_location(page, 'Germany'))  # type: ignore[arg-type]  # a fake page
+    assert clock.now == 0
+    assert page.clicks == []
+
+
+def test_an_open_picker_needs_no_control(monkeypatch: pytest.MonkeyPatch) -> None:
+    page = PickerPage(is_open=True, has_control=False)
+
+    assert _pick(monkeypatch, page) == GERMANY
+    assert page.control_clicks == []
 
 
 def test_an_empty_list_beside_the_name_is_no_match(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -468,15 +531,14 @@ class Resolution:
     ) -> None:
         self.page = FakePage()
         self.scraper = _job_scraper(monkeypatch, self.page)
-        self.emitted: list[Events] = []
         self.outcomes = list(outcomes)
         self.readings = list(readings)
         self.opened = list(opened)
         self.opens: list[str] = []
         self.picks = 0
 
-        async def emit(event: Events, *_args: object) -> None:
-            self.emitted.append(event)
+        async def emit(event: Events, *args: object) -> None:
+            pass
 
         async def start(*_args: object) -> bool:
             return True
@@ -633,3 +695,11 @@ def test_a_browser_closed_under_the_picker_is_not_reloaded(monkeypatch: pytest.M
     with pytest.raises(BrowserClosedError):
         resolution.resolve()
     assert resolution.opens == [SEARCH_URL]
+
+
+def test_no_match_from_a_page_that_closed_ends_the_query(monkeypatch: pytest.MonkeyPatch) -> None:
+    resolution = Resolution(monkeypatch, (None,))
+    resolution.page.closed = True
+
+    with pytest.raises(BrowserClosedError):
+        resolution.resolve()
