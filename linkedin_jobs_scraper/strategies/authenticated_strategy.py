@@ -5,7 +5,7 @@ from datetime import datetime
 from random import uniform
 from time import monotonic
 from typing import TYPE_CHECKING, Final, Literal, NamedTuple, Protocol, TypedDict
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 
 from ..config import Config
 from ..events import EventBegin, EventMetrics, EventNotFound, Events
@@ -16,14 +16,16 @@ from ..exceptions import (
     PageStructureError,
 )
 from ..query import Query
-from ..utils.browser import Page, navigate
+from ..utils.browser import Page, Response, navigate
 from ..utils.browser_errors import BROWSER_ERRORS, BrowserClosedError
 from ..utils.constants import FEED_URL, HOME_URL, JOBS_SEARCH_RESULTS_URL, JOBS_URL
 from ..utils.job_record import (
     JobDetails,
     RawJobDetails,
+    decode_safety_redirect,
     parse_job_details,
     parse_job_record,
+    parse_navigation_apply_link,
     parse_results_total,
 )
 from ..utils.location_picker import (
@@ -147,6 +149,21 @@ MAX_CONSECUTIVE_JOB_FAILURES = 5
 PAGE_STRUCTURE_MESSAGE = (
     "LinkedIn's page structure may have changed, so this version of the scraper cannot read it"
 )
+
+# The path of the request a server-action apply button makes, whose answer names the apply site
+NAVIGATION_ACTION_PATH = '/rsc-action/actions/navigation'
+
+# The modal a server-action apply button opens: "Share your profile?" today, whose Continue
+# would share the member's profile with the job poster, so it is only ever dismissed
+DIALOG_SELECTOR = 'dialog, [role="dialog"]'
+# A closed <dialog>, or one kept hidden in the page, renders no box and is not counted
+DIALOG_OPEN_SCRIPT = (
+    '(selector) => Array.from(document.querySelectorAll(selector))'
+    '.some(e => e.getClientRects().length > 0)'
+)
+
+# Seconds the modal gets to mount after the answer arrives, and then to go once dismissed
+DIALOG_TIMEOUT = 1
 
 
 class Selectors:
@@ -1622,80 +1639,192 @@ class AuthenticatedStrategy:
             debug(tag, 'Failed to close chat panel')
 
     @staticmethod
-    async def _extract_apply_link(
-        tag: str, page: Page, timeout: float = 4
+    async def _is_dialog_open(page: Page, timeout: float) -> bool:
+        """
+        Whether a modal is open on the page
+        :param page: Page
+        :param timeout: float seconds the page has to answer
+        :return: bool
+        """
+
+        return await run_script(page, DIALOG_OPEN_SCRIPT, DIALOG_SELECTOR, timeout) is True
+
+    @staticmethod
+    async def _dismiss_dialog(tag: str, page: Page) -> None:
+        """
+        Close the modal a server-action apply button opens, which would cover the next card
+
+        React mounts it after the answer arrives, so it is waited for, briefly: an answer that
+        opens no modal is no failure. It costs nothing but a warning when it does not go.
+
+        :param tag: str
+        :param page: Page
+        :return: None
+        """
+
+        try:
+            deadline = Deadline(DIALOG_TIMEOUT)
+            while not await AuthenticatedStrategy._is_dialog_open(page, deadline.script_timeout()):
+                if deadline.is_past():
+                    return
+                await asyncio.sleep(POLL_INTERVAL)
+
+            debug(tag, 'Dismissing the modal of the apply button')
+            await page.keyboard.press('Escape')
+
+            deadline = Deadline(DIALOG_TIMEOUT)
+            while await AuthenticatedStrategy._is_dialog_open(page, deadline.script_timeout()):
+                if deadline.is_past():
+                    warn(tag, 'Failed to dismiss the modal of the apply button: Timeout')
+                    return
+                await asyncio.sleep(POLL_INTERVAL)
+        except BROWSER_ERRORS as e:
+            warn(tag, 'Failed to dismiss the modal of the apply button', e)
+
+    @staticmethod
+    async def _close_tabs(tag: str, tabs: list[Page]) -> None:
+        """
+        Close the tabs the apply button opened; one that fails to close is left behind
+        :param tag: str
+        :param tabs: list[Page]
+        :return: None
+        """
+
+        for tab in tabs:
+            try:
+                await tab.close()
+            except BROWSER_ERRORS as e:
+                debug(tag, 'Failed to close a tab of the apply button', e)
+
+    @staticmethod
+    async def _read_apply_link(
+        tag: str,
+        page: Page,
+        popups: list[Page],
+        navigations: list[Response],
+        deadline: Deadline,
     ) -> ApplyLinkFound | Failure:
         """
-        Click the apply button and read the url of the tab it opens, closing that tab
+        Click the apply button and wait for the apply site: in the answer to the navigation
+        request the click makes, or as the url of the tab it opens
         :param tag: str
-        :param page: Page the results or single job page, left on screen
-        :param timeout: float seconds for the tab to open and reach the apply site
+        :param page: Page
+        :param popups: list[Page] the tabs the click opens, as they open
+        :param navigations: list[Response] the answers to its navigation requests, as they arrive
+        :param deadline: Deadline
         :return: ApplyLinkFound | Failure
         """
 
         source_url = page.url
+        apply_button = page.locator(Selectors.applyBtn)
+
+        if await apply_button.count() == 0:
+            return {'success': False, 'error': 'No apply button'}
+
+        # A trusted click: some buttons answer a scripted one with nothing. A timeout of 0
+        # would be none at all.
+        await apply_button.first.click(timeout=deadline.script_timeout() * 1000)
+
+        debug(tag, 'Try extracting apply link')
+        answers_read = 0
+
+        # What arrived while the click took up the deadline is still looked at once
+        while True:
+            while answers_read < len(navigations):
+                response = navigations[answers_read]
+                answers_read += 1
+                try:
+                    body = await asyncio.wait_for(response.text(), deadline.script_timeout())
+                except BROWSER_ERRORS as e:
+                    debug(tag, 'Failed to read the answer of the apply button', e)
+                    continue
+                apply_link = parse_navigation_apply_link(body)
+                if apply_link:
+                    return {'success': True, 'apply_link': apply_link}
+
+            for popup in popups:
+                # A tab can show about:blank, or the page it was opened from, before it goes
+                # where the button sends it
+                if popup.url not in ('', 'about:blank', source_url):
+                    apply_link = decode_safety_redirect(popup.url) or popup.url
+                    return {'success': True, 'apply_link': apply_link}
+
+            if deadline.is_past():
+                break
+            await asyncio.sleep(POLL_INTERVAL)
+
+        if popups:
+            error = 'Timeout'
+        elif navigations:
+            error = 'No apply link in navigation response'
+        else:
+            error = 'No tab'
+        warn(tag, 'Failed to extract apply link:', error)
+        return {'success': False, 'error': error}
+
+    @staticmethod
+    async def _extract_apply_link(
+        tag: str, page: Page, timeout: float = 4
+    ) -> ApplyLinkFound | Failure:
+        """
+        Click the apply button and read the apply site it leads to
+
+        A button that is a link opens the site in a new tab, which is read. Every tab the click
+        opens is closed. A
+        server-action button asks LinkedIn where to go and opens a modal instead; the answer
+        is read as it passes, and the modal dismissed, never confirmed.
+
+        :param tag: str
+        :param page: Page the results or single job page, left on screen
+        :param timeout: float seconds for the apply site to be known
+        :return: ApplyLinkFound | Failure
+        """
+
         # Only a tab this click opens is read: any other tab may be the user's own
         popups: list[Page] = []
+        navigations: list[Response] = []
 
-        # A function rather than popups.append: Playwright stores its wrapper on the listener
+        # Functions rather than list.append: Playwright stores its wrapper on the listener
         def on_popup(popup: Page) -> None:
             popups.append(popup)
 
+        def on_response(response: Response) -> None:
+            if response.status == 200 and urlsplit(response.url).path.endswith(
+                NAVIGATION_ACTION_PATH
+            ):
+                navigations.append(response)
+
         page.on('popup', on_popup)
+        page.on('response', on_response)
 
         try:
             debug(tag, 'Evaluating selectors', [Selectors.applyBtn])
+            try:
+                result = await AuthenticatedStrategy._read_apply_link(
+                    tag, page, popups, navigations, Deadline(timeout)
+                )
+            except BROWSER_ERRORS as e:
+                # It costs the apply link, not the job
+                warn(tag, 'Failed to extract apply link', e)
+                result = {'success': False, 'error': str(e)}
 
-            clicked = await run_script(
-                page,
-                r"""(selector) => {
-                    const applyBtn = document.querySelector(selector);
+            # Read or not, a tab the click opened is not left open
+            await AuthenticatedStrategy._close_tabs(tag, popups)
 
-                    if (applyBtn) {
-                        applyBtn.click();
-                        return true;
-                    }
+            if navigations:
+                await AuthenticatedStrategy._dismiss_dialog(tag, page)
 
-                    return false;
-                }""",
-                Selectors.applyBtn,
-            )
-
-            if not clicked:
-                return {'success': False, 'error': 'No apply button'}
-
-            debug(tag, 'Try extracting apply link')
-
-            # A tab opened on a url is reported once that url starts to answer, which a slow
-            # site takes its time over
-            deadline = Deadline(timeout)
-
-            while not deadline.is_past():
-                for popup in popups:
-                    # A tab can show about:blank, or the page it was opened from, before it goes
-                    # where the button sends it
-                    if popup.url not in ('', 'about:blank', source_url):
-                        apply_link = popup.url
-                        await popup.close()
-                        return {'success': True, 'apply_link': apply_link}
-
-                await asyncio.sleep(POLL_INTERVAL)
-
-            error = 'Timeout' if popups else 'No tab'
-            warn(tag, 'Failed to extract apply link:', error)
-            return {'success': False, 'error': error}
-        except BROWSER_ERRORS as e:
-            # It costs the apply link, not the job
-            warn(tag, 'Failed to extract apply link', e)
-            return {'success': False, 'error': str(e)}
+            return result
         finally:
             page.remove_listener('popup', on_popup)
+            page.remove_listener('response', on_response)
 
     @staticmethod
     async def _resolve_apply_link(tag: str, page: Page, details: JobDetails) -> str:
         """
         The off-site application URL of an external job: the target of its apply anchor when
-        it has one, otherwise the tab its apply button opens. Easy Apply has none.
+        it has one, otherwise where its apply button leads, read from LinkedIn's answer to a
+        server-action button or from the tab the button opens. Easy Apply has none.
         :param tag: str
         :param page: Page
         :param details: JobDetails

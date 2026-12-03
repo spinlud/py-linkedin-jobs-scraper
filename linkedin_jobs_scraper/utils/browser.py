@@ -36,6 +36,7 @@ __all__ = [
     'BrowserOptions',
     'Error',
     'Page',
+    'Response',
     'navigate',
     'open_browser',
 ]

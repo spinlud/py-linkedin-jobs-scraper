@@ -77,6 +77,9 @@ Notable releases of `linkedin-jobs-scraper` are recorded here, in the format of
   being remembered for the rest of the process as a name LinkedIn does not know.
 - Ctrl-C while the headless User-Agent is probed reaches the caller even when the probe's browser
   then fails to close, and Ctrl-C in a callback no longer asks the page for one more reading.
+- `apply_link` is no longer empty for an external job whose apply control is a button rather than
+  a link: its site is read from LinkedIn's answer to the click, and the "Share your profile?"
+  modal the click opens is dismissed with Escape, never confirmed.
 - `on` accepts any callback that can be called with the event's arguments, such as one with
   parameters of its own defaults, and refuses one with keyword-only parameters. A `once`
   callback runs once even when a later callback raises, and a callback added or removed by

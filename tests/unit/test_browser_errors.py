@@ -29,6 +29,7 @@ from .test_interrupts import (
     Failure,
     LeftLinkedinBrowser,
     RememberedBrowser,
+    ServerActionBrowser,
     SignedInBrowser,
     SignInPageBrowser,
     StillRenderingBrowser,
@@ -110,6 +111,7 @@ def _search() -> str:
 SINGLE_JOB_BROWSERS = [
     SignedInBrowser,
     ApplyButtonBrowser,
+    ServerActionBrowser,
     StillRenderingBrowser,
     UnrenderedJobBrowser,
     RememberedBrowser,
@@ -127,7 +129,9 @@ def test_a_bug_at_any_browser_call_of_a_single_job_scrape_is_an_error_event(
     assert {outcome for _call, outcome in outcomes} == {'ERROR'}
 
 
-@pytest.mark.parametrize('browser_type', [SignedInBrowser, TwoTabsBrowser, EmptyJarBrowser])
+@pytest.mark.parametrize(
+    'browser_type', [SignedInBrowser, TwoTabsBrowser, ServerActionBrowser, EmptyJarBrowser]
+)
 def test_a_bug_at_any_browser_call_of_a_search_is_an_error_event(
     monkeypatch: pytest.MonkeyPatch, browser_type: type[SignedInBrowser]
 ) -> None:
@@ -148,10 +152,11 @@ def test_a_failed_browser_probe_of_a_single_job_scrape_is_no_error_event(
 
 
 @pytest.mark.parametrize('failure', BROWSER_FAILURES)
+@pytest.mark.parametrize('browser_type', [TwoTabsBrowser, ServerActionBrowser])
 def test_a_failed_browser_probe_of_a_search_is_no_error_event(
-    monkeypatch: pytest.MonkeyPatch, failure: Failure
+    monkeypatch: pytest.MonkeyPatch, browser_type: type[SignedInBrowser], failure: Failure
 ) -> None:
-    outcomes = _outcomes(monkeypatch, TwoTabsBrowser, failure, _search)
+    outcomes = _outcomes(monkeypatch, browser_type, failure, _search)
 
     error_calls = {call for call, outcome in outcomes if outcome == 'ERROR'}
     assert error_calls == {'goto', 'evaluate'}
@@ -216,11 +221,10 @@ def test_an_apply_tab_that_never_leaves_about_blank_costs_the_apply_link_and_not
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     class BlankTabBrowser(SignedInBrowser):
-        def answer(self, script: str, arg: object) -> object:
-            if 'applyBtn.click()' in script:
-                self.open_popup_on('about:blank')
-                return True
-            return super().answer(script, arg)
+        has_apply_button = True
+
+        def click_apply(self) -> None:
+            self.open_popup_on('about:blank')
 
     install_browsers(monkeypatch, BlankTabBrowser, Calls())
     delivered: list[EventData] = []
@@ -250,13 +254,12 @@ def test_a_type_error_while_looking_for_the_apply_link_is_an_error_event(
             pass
 
     class BuggyTabsBrowser(SignedInBrowser):
-        def answer(self, script: str, arg: object) -> object:
-            if 'applyBtn.click()' in script:
-                tab = BuggyTab(self.calls)
-                tab.context = self.context
-                self.open_popup(tab)
-                return True
-            return super().answer(script, arg)
+        has_apply_button = True
+
+        def click_apply(self) -> None:
+            tab = BuggyTab(self.calls)
+            tab.context = self.context
+            self.open_popup(tab)
 
     install_browsers(monkeypatch, BuggyTabsBrowser, Calls())
     delivered: list[EventData] = []
