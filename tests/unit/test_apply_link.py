@@ -169,7 +169,7 @@ def test_a_job_found_missing_is_reported_even_when_a_later_reading_fails(
 # The answer to the server-action apply button of job 4479328784, captured live and trimmed to
 # the chunks that carry urls, with its tokens, the member and the apply site replaced
 CAPTURED_NAVIGATION = (
-    '1:"71ad95267c605a34fefe1155a61e6ad3"\n'
+    '1:"0123456789abcdef0123456789abcdef"\n'
     '2:"SduiTrackingProvenanceProvider"\n'
     '3:I["$1",[],"$2"]\n'
     '1b:"$Sreact.fragment"\n'

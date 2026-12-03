@@ -1615,12 +1615,12 @@ class AuthenticatedStrategy:
         await apply_button.first.click(timeout=deadline.script_timeout() * 1000)
 
         debug(tag, 'Try extracting apply link')
-        read = 0
+        answers_read = 0
 
         while not deadline.is_past():
-            while read < len(navigations):
-                response = navigations[read]
-                read += 1
+            while answers_read < len(navigations):
+                response = navigations[answers_read]
+                answers_read += 1
                 try:
                     body = await asyncio.wait_for(response.text(), deadline.script_timeout())
                 except BROWSER_ERRORS as e:
