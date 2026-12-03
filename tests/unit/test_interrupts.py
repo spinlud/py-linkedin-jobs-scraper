@@ -5,10 +5,12 @@ from __future__ import annotations
 
 import asyncio
 import gc
+import json
 from collections.abc import AsyncIterator, Callable, Iterator, Sequence
 from contextlib import asynccontextmanager
 from itertools import count
 from pathlib import Path
+from urllib.parse import urlencode
 
 import pytest
 
@@ -26,12 +28,29 @@ from linkedin_jobs_scraper.utils.job_record import RawJobDetails
 from tests.unit.test_job_events import (
     FakeContext,
     FakePage,
+    FakeResponse,
     install_fake_clock,
     scraper_module,
 )
 
 JOB_ID = '4438239210'
 APPLY_URL = 'https://example.com/apply'
+NAVIGATION_URL = (
+    'https://www.linkedin.com/flagship-web/rsc-action/actions/navigation'
+    '?screenId=com.linkedin.sdui.flagshipnav.jobs.ShareYourProfileModal'
+)
+
+
+def navigation_body(target: str, open_in_new_tab: bool = True) -> str:
+    """The answer to a server-action apply button, opening a /safety/go/ redirect to target."""
+    url = 'https://www.linkedin.com/safety/go/?' + urlencode({'url': target, 'urlhash': 'AbCd'})
+    action = {
+        '$type': 'proto.sdui.actions.core.NavigateToUrl',
+        'openInNewTab': open_in_new_tab,
+        'urlValue': {'$case': 'url', 'url': url},
+    }
+    return '3:I["$1",[],"$2"]\n0:' + json.dumps([{'actions': [{'value': {'url': action}}]}])
+
 
 Failure = Callable[[], BaseException]
 
@@ -108,6 +127,18 @@ class SignedInBrowser(FakePage):
         self.calls.count('close')
         await super().close()
 
+    def count_matches(self, selector: str) -> int:
+        self.calls.count('count')
+        return super().count_matches(selector)
+
+    def click(self, selector: str, timeout: float | None) -> None:
+        self.calls.count('click')
+        super().click(selector, timeout)
+
+    def press(self, key: str) -> None:
+        self.calls.count('press')
+        super().press(key)
+
     def answer(self, script: str, arg: object) -> object:
         if script == authenticated_strategy.SINGLE_JOB_STATE_SCRIPT:
             return self.job_state
@@ -135,11 +166,32 @@ class SignedInBrowser(FakePage):
 class ApplyButtonBrowser(SignedInBrowser):
     """The job's apply button opens its external site in a second tab."""
 
-    def answer(self, script: str, arg: object) -> object:
-        if 'applyBtn.click()' in script:
-            self.open_popup_on(APPLY_URL)
-            return True
-        return super().answer(script, arg)
+    has_apply_button = True
+
+    def click_apply(self) -> None:
+        self.open_popup_on(APPLY_URL)
+
+
+class CountedResponse(FakeResponse):
+    """A response whose body is read with a counted browser call."""
+
+    def __init__(self, calls: Calls, url: str, body: str) -> None:
+        super().__init__(url, body)
+        self.calls = calls
+
+    async def text(self) -> str:
+        self.calls.count('text')
+        return await super().text()
+
+
+class ServerActionBrowser(SignedInBrowser):
+    """The job's apply button asks LinkedIn where to go, and opens a modal instead of a tab."""
+
+    has_apply_button = True
+
+    def click_apply(self) -> None:
+        self.respond(CountedResponse(self.calls, NAVIGATION_URL, navigation_body(APPLY_URL)))
+        self.dialog_open = True
 
 
 class TwoTabsBrowser(ApplyButtonBrowser):
@@ -304,6 +356,7 @@ def _no_waiting(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     [
         SignedInBrowser,
         ApplyButtonBrowser,
+        ServerActionBrowser,
         StillRenderingBrowser,
         UnrenderedJobBrowser,
         RememberedBrowser,
@@ -326,7 +379,9 @@ def test_ctrl_c_stops_a_single_job_scrape(
     assert errors == []
 
 
-@pytest.mark.parametrize('browser_type', [TwoTabsBrowser, EmptyJarBrowser, LeftLinkedinBrowser])
+@pytest.mark.parametrize(
+    'browser_type', [TwoTabsBrowser, ServerActionBrowser, EmptyJarBrowser, LeftLinkedinBrowser]
+)
 def test_an_interrupt_in_a_search_reaches_the_caller_of_run(
     monkeypatch: pytest.MonkeyPatch, browser_type: type[SignedInBrowser]
 ) -> None:

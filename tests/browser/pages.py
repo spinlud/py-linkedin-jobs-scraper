@@ -5,6 +5,7 @@ from __future__ import annotations
 from html import escape
 
 from linkedin_jobs_scraper.utils.job_record import RawJobDetails, RawJobRecord
+from tests.unit.test_apply_link import CAPTURED_APPLY_SITE, CAPTURED_NAVIGATION
 from tests.unit.test_job_details import FRESH, REPOSTED, SAFETY_HREF, details
 from tests.unit.test_job_record import EASY_APPLY_PROMOTED, ORGANIC, VERIFIED_PROMOTED
 
@@ -31,6 +32,27 @@ JOBS: dict[str, RawJobDetails] = {
     },
     '4493630969': details('4493630969', 'Italy · 1 year ago · Over 100 people clicked apply'),
 }
+
+# Jobs whose apply control is a server-action button: a click asks NAVIGATION_PATH where to go
+# and opens a modal, not a tab
+SERVER_ACTION_JOBS = ['4479328784', '4479328785']
+for _job_id in SERVER_ACTION_JOBS:
+    JOBS[_job_id] = {
+        **details(_job_id, 'Italy · 1 week ago · 12 applicants'),
+        'button_labels': ['More options', 'Apply on company website', 'Save the job'],
+    }
+
+NAVIGATION_PATH = '/flagship-web/rsc-action/actions/navigation'
+
+
+def apply_site(job_id: str) -> str:
+    """The site the apply button of a server-action job leads to."""
+    return CAPTURED_APPLY_SITE.replace('00000000-0000-0000-0000-000000000000', job_id)
+
+
+def navigation_answer(job_id: str) -> str:
+    """The answer to the navigation request of a server-action job's apply button."""
+    return CAPTURED_NAVIGATION.replace('00000000-0000-0000-0000-000000000000', job_id)
 
 
 def _organic(job_id: str) -> RawJobRecord:
@@ -97,6 +119,30 @@ def job_details(job_id: str) -> str:
     """
 
 
+# A server-action apply button asks LinkedIn where to go, then opens a modal whose Continue
+# would open the site. The modal closes on Escape, as a <dialog> opened with showModal() does.
+SERVER_ACTION_APPLY = f"""
+    document.addEventListener('click', async event => {{
+        const button = event.target.closest('button[aria-label="Apply on company website"]');
+        if (!button) {{
+            return;
+        }}
+        const jobId = document.querySelector('[componentkey^="JobDetails_AboutTheCompany_"]')
+            .getAttribute('componentkey').replace(/[^0-9]/g, '');
+        const response = await fetch(
+            '{NAVIGATION_PATH}?screenId=com.linkedin.sdui.flagshipnav.jobs.ShareYourProfileModal',
+            {{method: 'POST', body: JSON.stringify({{jobId}})}},
+        );
+        await response.text();
+        setTimeout(() => {{
+            const dialog = document.createElement('dialog');
+            dialog.innerHTML = '<p>Share your profile?</p><button>Continue</button>';
+            document.body.append(dialog);
+            dialog.showModal();
+        }}, 200);
+    }});
+"""
+
 # The components of a job arrive empty. The posting fills in first, the company later.
 STREAM_DETAILS = """
     function streamDetails(root) {
@@ -117,7 +163,8 @@ def single_job(job_id: str) -> str:
         )
     return (
         f'{HEAD}{NAVIGATION}<main>{job_details(job_id)}</main>'
-        f'<script>{STREAM_DETAILS} streamDetails(document.querySelector("main"));</script>'
+        f'<script>{STREAM_DETAILS}{SERVER_ACTION_APPLY} '
+        'streamDetails(document.querySelector("main"));</script>'
     )
 
 
@@ -146,4 +193,12 @@ SEARCH = (
     f'{HEAD}{NAVIGATION}<button aria-label="Location Italy"></button><p>99+ results</p>'
     f'<main></main><script>{STREAM_DETAILS}{OPEN_CARDS}</script>' + _cards(CARDS[:1]),
     _cards(CARDS[1:]),
+)
+
+# A page of results of two server-action jobs, each followed by the other
+SERVER_ACTION_QUERY = 'server action'
+SERVER_ACTION_SEARCH = (
+    f'{HEAD}{NAVIGATION}<button aria-label="Location Italy"></button><p>2 results</p>'
+    f'<main></main><script>{STREAM_DETAILS}{OPEN_CARDS}{SERVER_ACTION_APPLY}</script>'
+    + _cards([_organic(job_id) for job_id in SERVER_ACTION_JOBS]),
 )

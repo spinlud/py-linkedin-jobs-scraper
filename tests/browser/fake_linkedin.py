@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import ssl
 import threading
 from collections.abc import Iterator
@@ -44,6 +45,9 @@ class FakeLinkedin:
 
             def do_GET(self) -> None:
                 fake._answer(self)
+
+            def do_POST(self) -> None:
+                fake._answer_action(self)
 
             def log_message(self, *_args: object) -> None:
                 pass
@@ -97,6 +101,34 @@ class FakeLinkedin:
             # The browser left the page before the end of it
             pass
 
+    def _answer_action(self, handler: BaseHTTPRequestHandler) -> None:
+        """The answer to the navigation request of a server-action apply button"""
+        self.requests.append(Request(handler.path, dict(handler.headers.items())))
+        length = int(handler.headers.get('Content-Length', '0'))
+        body: object = json.loads(handler.rfile.read(length) or b'null')
+        job_id = body.get('jobId') if isinstance(body, dict) else None
+        session = SimpleCookie(handler.headers.get('Cookie', '')).get('li_at')
+
+        if (
+            urlsplit(handler.path).path != pages.NAVIGATION_PATH
+            or session is None
+            or session.value != SESSION
+            or job_id not in pages.SERVER_ACTION_JOBS
+        ):
+            status, answer = 404, b''
+        else:
+            status, answer = 200, pages.navigation_answer(job_id).encode()
+
+        try:
+            handler.send_response(status)
+            handler.send_header('Content-Type', 'application/octet-stream')
+            handler.send_header('Content-Length', str(len(answer)))
+            handler.end_headers()
+            handler.wfile.write(answer)
+        except OSError:
+            # The browser left the page before the end of it
+            pass
+
     def _page(self, url: str, cookie: str) -> tuple[int, tuple[str, ...]]:
         """The status and the parts of the page, which is streamed in one part after the other"""
         path = urlsplit(url).path
@@ -116,6 +148,8 @@ class FakeLinkedin:
             return 200, (pages.SIGNED_OUT,)
 
         if path == '/jobs/search-results/' and query.get('start') == ['0']:
+            if query.get('keywords') == [pages.SERVER_ACTION_QUERY]:
+                return 200, pages.SERVER_ACTION_SEARCH
             return 200, pages.SEARCH
 
         job_id = ''.join(filter(str.isdigit, path))

@@ -119,6 +119,10 @@ def test_run(caplog: pytest.LogCaptureFixture) -> None:
 
     assert error_events == []
     assert {(d.query, d.location) for d in data_events} == EXPECTED_SEARCHES
+    # The query asking for apply links gets one for an external job at least
+    assert any(
+        d.apply_link for d in data_events if d.query == 'Software Engineer' and not d.is_easy_apply
+    )
     assert UNKNOWN_LOCATION not in {b.location for b in begin_events}
     assert any(
         r.name == Config.LOGGER_NAMESPACE

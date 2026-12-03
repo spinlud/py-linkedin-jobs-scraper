@@ -7,7 +7,9 @@ strings captured from the live page without a browser.
 
 from __future__ import annotations
 
+import json
 import re
+from collections.abc import Iterator
 from datetime import datetime
 from typing import NamedTuple, TypedDict
 from urllib.parse import parse_qs, urlsplit
@@ -269,6 +271,50 @@ def _decode_safety_redirect(href: str) -> str:
     if parts.path != _SAFETY_REDIRECT_PATH:
         return ''
     return parse_qs(parts.query).get('url', [''])[0]
+
+
+def _new_tab_urls(node: object) -> Iterator[str]:
+    """The url of every NavigateToUrl in a tree that opens in a new tab, in document order"""
+    if isinstance(node, list):
+        for item in node:
+            yield from _new_tab_urls(item)
+    elif isinstance(node, dict):
+        url_value = node.get('urlValue')
+        if node.get('openInNewTab') is True and isinstance(url_value, dict):
+            url = url_value.get('url')
+            if isinstance(url, str):
+                yield url
+        for value in node.values():
+            yield from _new_tab_urls(value)
+
+
+def parse_navigation_apply_link(body: str) -> str:
+    """
+    The off-site target of the apply link in the answer to a server-action apply button
+
+    The answer is a React Flight stream, one `<id>:<payload>` chunk per line. Some payloads are
+    JSON trees holding the actions of the screen the button opens; among them, the one that opens
+    a new tab on a /safety/go/ redirect carries the apply site. Every other url, the member's own
+    profile or a LinkedIn settings page, is not a redirect off LinkedIn and is skipped.
+
+    :param body: str the raw response text
+    :return: str the decoded target, '' when the answer holds none
+    """
+
+    for line in body.splitlines():
+        _id, colon, payload = line.partition(':')
+        if not colon:
+            continue
+        try:
+            tree: object = json.loads(payload)
+        except ValueError:
+            # A module reference such as I["$1",[],"Screen"], or a line cut short
+            continue
+        for url in _new_tab_urls(tree):
+            target = _decode_safety_redirect(url)
+            if target:
+                return target
+    return ''
 
 
 def _apply_link(anchors: list[RawAnchor]) -> str:
