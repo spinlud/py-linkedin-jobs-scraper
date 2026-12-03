@@ -112,7 +112,7 @@ def test_a_job_that_times_out_on_a_lost_session_says_so(
     query = Query(query='engineer', options=QueryOptions(locations=['1'], limit=1))
     metrics = EventMetrics()
 
-    lost = asyncio.run(
+    outcome = asyncio.run(
         strategy._scrape_listed_job(
             FakePage(),  # type: ignore[arg-type]  # a fake page
             '[tag]',
@@ -126,7 +126,7 @@ def test_a_job_that_times_out_on_a_lost_session_says_so(
         )
     )
 
-    assert lost is True
+    assert outcome == 'session-lost'
     assert metrics.failed == 1
 
 

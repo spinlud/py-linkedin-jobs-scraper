@@ -31,9 +31,9 @@ from .utils.page_script import Deadline, run_script
 from .utils.session import (
     BROWSER_ID_COOKIE_NAME,
     REMEMBER_COOKIE_NAME,
-    SIGN_IN_PATHS,
     get_cookie,
     get_session_cookie,
+    is_sign_in_path,
     read_cookie,
 )
 from .utils.session_source import (
@@ -98,7 +98,7 @@ async def _is_sign_in_page(page: Page) -> bool:
     :return: bool
     """
 
-    if any(path in page.url for path in SIGN_IN_PATHS):
+    if is_sign_in_path(page.url):
         return True
 
     try:

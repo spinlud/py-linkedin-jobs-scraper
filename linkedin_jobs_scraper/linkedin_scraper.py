@@ -13,6 +13,7 @@ from .exceptions import (
     CallbackException,
     InvalidCookieException,
     LocationResolutionError,
+    PageStructureError,
     ProxyAuthenticationError,
     UnresolvedLocationError,
 )
@@ -84,7 +85,7 @@ class LinkedinScraper:
             Linux; --no-sandbox turns the sandbox off where it cannot start.
             --user-data-dir, --headless, --user-agent, --proxy-server and --lang raise ValueError: use
             chrome_user_data_dir, headless and proxy instead; the User-Agent is masked by the package and
-            the selectors match English text. So do --enable-automation, --disable-blink-features,
+            Chrome is kept in English for its own and logged-out pages. So do --enable-automation, --disable-blink-features,
             --password-store, --remote-debugging-port, --remote-debugging-address and
             --remote-debugging-pipe, which would show the browser is automated or lock the profile's
             cookies away. A flag is refused after one dash or two and in any case.
@@ -375,7 +376,12 @@ class LinkedinScraper:
 
         try:
             yield
-        except (CallbackException, InvalidCookieException, ProxyAuthenticationError) as e:
+        except (
+            CallbackException,
+            InvalidCookieException,
+            PageStructureError,
+            ProxyAuthenticationError,
+        ) as e:
             error(tag, e)
             raise
         # ruff: ignore[BLE001] whatever else a query or a single job fails on is an ERROR event
@@ -467,6 +473,8 @@ class LinkedinScraper:
 
         await self._prepare_session()
 
+        self._strategy.start_run()
+
         async with self._failures_reported(tag), self._browser() as page:
             await self._strategy.scrape_job(page, job_id, apply_link)
             await self._emit_refreshed_session(page)
@@ -491,6 +499,7 @@ class LinkedinScraper:
         :param queries: Query | list[Query]
         :param options: QueryOptions | None
         :return: None
+        :raises PageStructureError: when LinkedIn's page no longer has the structure it reads
         """
 
         # Validate input
@@ -522,6 +531,8 @@ class LinkedinScraper:
 
         await self._prepare_session()
 
+        self._strategy.start_run()
+
         for query in queries:
             await self._run(query)
 
@@ -532,6 +543,7 @@ class LinkedinScraper:
         :param options: QueryOptions | None
         :return: None
         :raises RuntimeError: when called inside a running event loop
+        :raises PageStructureError: when LinkedIn's page no longer has the structure it reads
         """
 
         require_no_running_loop('run', 'run_async')

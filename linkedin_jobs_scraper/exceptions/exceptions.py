@@ -32,3 +32,11 @@ class ProxyAuthenticationError(Exception):
 
     def __init__(self, *args: object) -> None:
         super().__init__(*args)
+
+
+class PageStructureError(Exception):
+    """Raised when LinkedIn's pages no longer have the structure the scraper reads: jobs keep
+    failing one after another, or a results page shows jobs whose ids cannot be read"""
+
+    def __init__(self, *args: object) -> None:
+        super().__init__(*args)

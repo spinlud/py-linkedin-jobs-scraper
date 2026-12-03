@@ -45,6 +45,20 @@ DOMAIN_WAIT_TIMEOUT = 10
 POLL_INTERVAL = 0.1
 
 
+def is_sign_in_path(url: str) -> bool:
+    """
+    Return True if url is on LinkedIn and its path is one of SIGN_IN_PATHS, whatever its query
+    string says
+    :param url: str
+    :return: bool
+    """
+
+    if not is_linkedin_url(url):
+        return False
+    path = urlsplit(url).path
+    return any(path.startswith(prefix) for prefix in SIGN_IN_PATHS)
+
+
 def is_linkedin_host(hostname: str | None) -> bool:
     """
     Return True if hostname is linkedin.com or one of its subdomains

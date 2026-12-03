@@ -36,6 +36,7 @@ __all__ = [
     'BrowserOptions',
     'Error',
     'Page',
+    'Response',
     'navigate',
     'open_browser',
 ]
@@ -81,7 +82,7 @@ REFUSED_CHROME_ARGS = {
     '--headless': 'use headless',
     '--user-agent': 'the package masks the User-Agent itself',
     '--proxy-server': 'use proxy',
-    '--lang': 'the selectors match English text',
+    '--lang': 'Chrome is kept in English for its own and logged-out pages',
     '--enable-automation': 'it shows the browser is automated',
     # Chrome keeps the last value, which would drop AutomationControlled from Patchright's list
     '--disable-blink-features': 'it would remove the one that hides navigator.webdriver',
@@ -312,7 +313,8 @@ def launch_args(user_agent: str | None, headless: bool = True) -> list[str]:
     """
 
     args = [
-        # "Promoted", "Easy Apply" and the labels the selectors anchor on are matched in English
+        # English for Chrome's own pages and LinkedIn's logged out ones. A signed in page follows
+        # the account's language setting whatever this flag says.
         '--lang=en-GB',
         f'--window-size={WINDOW_WIDTH},{WINDOW_HEIGHT}',
     ]

@@ -5,20 +5,27 @@ from datetime import datetime
 from random import uniform
 from time import monotonic
 from typing import TYPE_CHECKING, Final, Literal, NamedTuple, Protocol, TypedDict
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 
 from ..config import Config
 from ..events import EventBegin, EventMetrics, EventNotFound, Events
-from ..exceptions import CallbackException, InvalidCookieException, LocationResolutionError
+from ..exceptions import (
+    CallbackException,
+    InvalidCookieException,
+    LocationResolutionError,
+    PageStructureError,
+)
 from ..query import Query
-from ..utils.browser import Page, navigate
+from ..utils.browser import Page, Response, navigate
 from ..utils.browser_errors import BROWSER_ERRORS, BrowserClosedError
 from ..utils.constants import FEED_URL, HOME_URL, JOBS_SEARCH_RESULTS_URL, JOBS_URL
 from ..utils.job_record import (
     JobDetails,
     RawJobDetails,
+    decode_safety_redirect,
     parse_job_details,
     parse_job_record,
+    parse_navigation_apply_link,
     parse_results_total,
 )
 from ..utils.location_picker import (
@@ -53,6 +60,7 @@ from ..utils.session import (
     get_session_cookie,
     is_linkedin_url,
     is_on_linkedin,
+    is_sign_in_path,
     read_cookie,
     set_remember_me_cookies,
     set_session_cookie,
@@ -133,17 +141,73 @@ FAST_POLL_INTERVAL = 0.05
 # a page of results does.
 SINGLE_JOB_PANEL_TIMEOUT = 15
 
+# How many jobs in a row may fail, with nothing throttled and the session still held, before the
+# run concludes that LinkedIn's page no longer has the structure it reads. One failure is a job
+# LinkedIn did not serve; a streak of them is every job failing the same way.
+MAX_CONSECUTIVE_JOB_FAILURES = 5
+
+# What a run raises once the page no longer holds what the scraper reads
+PAGE_STRUCTURE_MESSAGE = (
+    "LinkedIn's page structure may have changed, so this version of the scraper cannot read it"
+)
+
+# The path of the request a server-action apply button makes, whose answer names the apply site
+NAVIGATION_ACTION_PATH = '/rsc-action/actions/navigation'
+
+# The modal a server-action apply button opens: "Share your profile?" today, whose Continue
+# would share the member's profile with the job poster, so it is only ever dismissed
+DIALOG_SELECTOR = 'dialog, [role="dialog"]'
+# A closed <dialog>, or one kept hidden in the page, renders no box and is not counted
+DIALOG_OPEN_SCRIPT = (
+    '(selector) => Array.from(document.querySelectorAll(selector))'
+    '.some(e => e.getClientRects().length > 0)'
+)
+
+# Seconds the modal gets to mount after the answer arrives, and then to go once dismissed
+DIALOG_TIMEOUT = 1
+
 
 class Selectors:
     chatPanel = '.msg-overlay-list-bubble'
     job_cards = f'[role="button"][componentkey^="{JOB_CARD_KEY_PREFIX}"]'
+    # The clickable cards of the results column, whatever key they carry
+    result_cards = '[componentkey="SearchResultsMainContent"] div[role="button"]'
     applyBtn = '[aria-label="Apply on company website"]'
     globalAlertDismissBtn = 'button.artdeco-global-alert__dismiss'
-    appShell = '[data-testid="primary-nav"]'
-    signInForm = 'form.login__form, input#username, input#password, form[action*="login-submit"]'
-    guestMarkers = (
-        '.authwall, #artdeco-global-alert-container .artdeco-global-alert--eu-cookie-consent, '
-        '.guest-homepage, form.login__form, .base-serp-page'
+    # The signed in navigation: its test id, its component, or a link it alone holds
+    appShell = ', '.join(
+        [
+            '[data-testid="primary-nav"]',
+            '[componentkey="primaryNavLinksComponentRef"]',
+            *(
+                f'nav a[href^="{origin}/{path}"]'
+                for path in ('mynetwork', 'messaging', 'notifications')
+                for origin in ('', HOME_URL)
+            ),
+        ]
+    )
+    # The sign in screen on both of LinkedIn's stacks: the server-driven one, without a form
+    # and with generated input ids, and the legacy one
+    signInForm = ', '.join(
+        [
+            '[data-sdui-screen$=".Login"]',
+            'form[action*="login-submit"]',
+            'input[type="password"]',
+            'input[autocomplete~="username"]',
+        ]
+    )
+    # What only a logged out page shows. The links are LinkedIn's own, root-relative or on its
+    # origin, so a link to another site's /login in a job's description never matches.
+    guestMarkers = ', '.join(
+        [
+            '[data-sdui-screen*="guestexperiences"]',
+            signInForm,
+            *(
+                f'a[href^="{origin}/{path}"]'
+                for path in ('login', 'signup')
+                for origin in ('', HOME_URL)
+            ),
+        ]
     )
 
 
@@ -184,21 +248,43 @@ READ_JOB_CARD_SCRIPT = r"""([selector, jobId]) => {
     };
 }"""
 
+# Whether a link goes to a company's page. The details hold no key for "About the company", so
+# its link is what tells that section apart, wherever LinkedIn's own markup puts it.
+IS_COMPANY_LINK = r"""
+    const isCompanyLink = a => {
+        try {
+            return new URL(a.href, location.href).pathname.startsWith('/company/');
+        } catch (e) {
+            // An href no URL can be made of goes nowhere
+            return false;
+        }
+    };
+"""
+
 # Finds a job's "About the job" section, or null while it is not on the page. The section has
 # no stable key of its own and its heading is in the account's language, so it is the first
-# posting box of the job's column outside the id-keyed components (which hold "About the
-# company"), up to its nearest container with a heading. The column is tied to the job by a link
-# to the job's own page, or on the single job page by that page being the one on screen.
-FIND_ABOUT_THE_JOB = r"""
+# posting box of the job's column, up to its nearest container with a heading, whose container
+# holds no company link outside the box: that one is the company's own bio, which on the single
+# job page can arrive before the posting. A link to a company inside the posting itself does not
+# count. The column is tied to the job by a link to the job's own page, or on the single job page
+# by that page being the one on screen.
+FIND_ABOUT_THE_JOB = (
+    IS_COMPANY_LINK
+    + r"""
+    // The nearest container of el inside column holding a heading, null when only column does
+    const findSectionWithHeading = (el, column) => {
+        let section = el.parentElement;
+        while (section && section !== column && !section.querySelector('h2')) {
+            section = section.parentElement;
+        }
+        return section && section !== column ? section : null;
+    };
+
     const findAboutTheJob = jobId => {
         const path = `/jobs/view/${jobId}/`;
         const onJobPage = location.pathname.startsWith(path);
 
         for (const box of document.querySelectorAll('[data-testid="expandable-text-box"]')) {
-            if (box.closest('[componentkey^="JobDetails"]')) {
-                continue;
-            }
-
             const column = box.closest('[data-testid="lazy-column"]') || document.body;
             const linked = Array.from(column.querySelectorAll('a[href]'))
                 .some(a => new URL(a.href, location.href).pathname.startsWith(path));
@@ -207,12 +293,16 @@ FIND_ABOUT_THE_JOB = r"""
                 continue;
             }
 
-            let section = box.parentElement;
-            while (section && section !== column && !section.querySelector('h2')) {
-                section = section.parentElement;
+            const section = findSectionWithHeading(box, column);
+
+            if (!section) {
+                continue;
             }
 
-            if (section && section !== column) {
+            const isCompanyBio = Array.from(section.querySelectorAll('a[href]'))
+                .some(a => !box.contains(a) && isCompanyLink(a));
+
+            if (!isCompanyBio) {
                 return {section, column};
             }
         }
@@ -220,11 +310,14 @@ FIND_ABOUT_THE_JOB = r"""
         return null;
     };
 """
+)
 
 # Collects the raw pieces of a job's detail components for `parse_job_details`, on the search
-# panel and on the single job page alike: the "About the job" section, the id-keyed "About the
-# company" component, and the top card, which is what precedes "About the job" in its column.
-# Returns null until "About the job" is there.
+# panel and on the single job page alike: the "About the job" section, the "About the company"
+# section, and the top card, which is what precedes "About the job" in its column. "About the
+# company" is the section, after "About the job", around the first company link outside a
+# posting box (a bio's own links are inside one): its nearest container with a heading that
+# does not hold "About the job" too. Returns null until "About the job" is there.
 READ_JOB_DETAILS_SCRIPT = (
     r"""(jobId) => {"""
     + FIND_ABOUT_THE_JOB
@@ -236,7 +329,20 @@ READ_JOB_DETAILS_SCRIPT = (
     }
 
     const {section: about, column} = found;
-    const company = document.querySelector(`[componentkey="JobDetails_AboutTheCompany_${jobId}"]`);
+
+    const findCompany = () => {
+        const link = Array.from(column.querySelectorAll('a[href]')).find(a =>
+            !about.contains(a)
+            && (about.compareDocumentPosition(a) & Node.DOCUMENT_POSITION_FOLLOWING)
+            && !a.closest('[data-testid="expandable-text-box"]')
+            && isCompanyLink(a));
+
+        const section = link ? findSectionWithHeading(link, column) : null;
+
+        return section && !section.contains(about) ? section : null;
+    };
+
+    const company = findCompany();
     const above = selector => Array.from(column.querySelectorAll(selector))
         .filter(e => about.compareDocumentPosition(e) & Node.DOCUMENT_POSITION_PRECEDING);
     const img = above('img')[0];
@@ -267,7 +373,8 @@ READ_JOB_DETAILS_SCRIPT = (
 
 # The single job page's own answer for an id that does not exist or a posting that was taken
 # down: "Unable to load the page / Job id provided may not be valid or the job posting has been
-# removed." The page has no id-keyed component in that state, so the text is the only marker.
+# removed." The page has no "About the job" section in that state, so the text is the only
+# marker.
 JOB_NOT_FOUND_TEXT = 'Job id provided may not be valid or the job posting has been removed'
 
 # Returns 'details' once the job's detail components are on the page, 'not-found' when the
@@ -284,6 +391,20 @@ SINGLE_JOB_STATE_SCRIPT = (
     return main && (main.innerText || '').includes(notFoundText) ? 'not-found' : null;
 }"""
 )
+
+# The language a page is rendered in. Once signed in it is the account's own preference, which
+# Chrome's --lang does not override; the logged out home page follows the visitor's country.
+READ_PAGE_LANGUAGE_SCRIPT = "() => document.documentElement.lang || ''"
+
+
+def is_non_english(lang: str) -> bool:
+    """
+    Whether a page's language is a known one other than English
+    :param lang: str the html lang attribute, '' when the page names none
+    :return: bool
+    """
+    return lang != '' and not lang.lower().startswith('en')
+
 
 # What SINGLE_JOB_STATE_SCRIPT reports once the single job page has settled
 SingleJobState = Literal['details', 'not-found']
@@ -323,6 +444,11 @@ class Failure(TypedDict):
     error: str
 
 
+# How one job of the results list ended: delivered, passed over without failing, failed, or
+# failed on a session LinkedIn has since cleared
+JobOutcome = Literal['processed', 'ignored', 'failed', 'session-lost']
+
+
 class ApplyLinkFound(TypedDict):
     success: Literal[True]
     apply_link: str
@@ -347,11 +473,28 @@ class PageOfJobs(NamedTuple):
     throttled_resources: tuple[float, int] | None
 
 
-class RunProgress:
-    """How far one search of one location has got: its limit, the jobs it has delivered and the
-    session recoveries it has left. Each run creates its own."""
+class ResourceReading(NamedTuple):
+    """The throttle reading to compare the next one against, and whether LinkedIn refused a
+    request of the document since the previous one: None when the two readings cannot be
+    compared."""
 
-    __slots__ = ('is_unlimited', 'limit', 'processed_ids', 'recoveries', 'seen_ids')
+    reading: tuple[float, int] | None
+    refused: bool | None
+
+
+class RunProgress:
+    """How far one search of one location has got: its limit, the jobs it has delivered, the
+    session recoveries it has left and the jobs that have failed in a row. Each run creates its
+    own."""
+
+    __slots__ = (
+        'failure_streak',
+        'is_unlimited',
+        'limit',
+        'processed_ids',
+        'recoveries',
+        'seen_ids',
+    )
 
     def __init__(self, limit: int) -> None:
         # A limit of 0 means "scrape everything LinkedIn will serve": the loops run without a
@@ -367,6 +510,9 @@ class RunProgress:
         # repeated on the next page is no new result either.
         self.seen_ids: set[str] = set()
         self.recoveries = 0
+        # Jobs failed one after another, across pages, on a session still held and with nothing
+        # throttled
+        self.failure_streak = 0
 
     def wants_more(self, processed: int) -> bool:
         return self.is_unlimited or processed < self.limit
@@ -387,6 +533,17 @@ class RunProgress:
         # beyond it.
         return pagination_index * PAGINATION_SIZE >= MAX_RESULTS_CEILING
 
+    def record_failure(self) -> bool:
+        """
+        Add a failed job to the streak
+        :return: bool True once MAX_CONSECUTIVE_JOB_FAILURES jobs have failed in a row
+        """
+        self.failure_streak += 1
+        return self.failure_streak >= MAX_CONSECUTIVE_JOB_FAILURES
+
+    def reset_failures(self) -> None:
+        self.failure_streak = 0
+
     def spend_recovery(self) -> bool:
         """
         Take one session recovery from the budget
@@ -405,12 +562,54 @@ class Emit(Protocol):
 
 
 class AuthenticatedStrategy:
-    # Every query shares the one instance, so the state of a run stays in locals
-    __slots__ = ('emit', 'scraper')
+    # Every query shares the one instance, so the state of a query stays in locals. Only
+    # whether the interface language was checked spans the queries of a run.
+    __slots__ = ('emit', 'language_checked', 'scraper')
 
     def __init__(self, scraper: 'LinkedinScraper', emit: Emit) -> None:
         self.scraper: Final = scraper
         self.emit: Final = emit
+        self.language_checked = False
+
+    def start_run(self) -> None:
+        """
+        Begin a run of the scraper, whose first signed in page has its language checked
+        :return: None
+        """
+        self.language_checked = False
+
+    async def _check_language(self, page: Page, tag: str) -> None:
+        """
+        Warn, once a run, when a signed in page is not in English
+
+        The parsers read LinkedIn's English text, so another language leaves fields empty
+        without failing. Only a signed in page tells the account's language.
+
+        :param page: Page a signed in search results or single job page
+        :param tag: str
+        :return: None
+        """
+
+        if self.language_checked:
+            return
+
+        try:
+            lang = as_str(await run_script(page, READ_PAGE_LANGUAGE_SCRIPT), 'html lang')
+        except (PageAnswerError, *BROWSER_ERRORS) as e:
+            # The next signed in page is checked instead
+            debug(tag, 'Failed to read the language of the page', e)
+            return
+
+        self.language_checked = True
+
+        if is_non_english(lang):
+            warn(
+                tag,
+                f'LinkedIn shows this account in {lang!r}, not English, so fields read from '
+                'its text (dates, applicants, employees, Easy Apply, promoted) come back empty. '
+                'Set the language of the LinkedIn account to English in Settings & Privacy > '
+                'Account preferences > Language',
+            )
 
     @staticmethod
     async def _is_authenticated_session(page: Page) -> bool:
@@ -457,7 +656,9 @@ class AuthenticatedStrategy:
         Return True if the page rendered is the logged out one
 
         A cookie sitting in the jar does not mean LinkedIn honoured it, so the rendered
-        page is what tells authenticated from guest apart.
+        page is what tells authenticated from guest apart: no signed in navigation, and
+        either a logged out marker or a sign in path. Only the path counts, never a query
+        string that names a sign in path as where to go next.
 
         :param page: Page
         :return: bool
@@ -466,10 +667,11 @@ class AuthenticatedStrategy:
         try:
             is_guest = await run_script(
                 page,
-                """([appShell, guestMarkers]) =>
-                    !document.querySelector(appShell) && !!document.querySelector(guestMarkers)
+                """([appShell, guestMarkers, onSignInPath]) =>
+                    !document.querySelector(appShell) &&
+                    (onSignInPath || !!document.querySelector(guestMarkers))
                 """,
-                [Selectors.appShell, Selectors.guestMarkers],
+                [Selectors.appShell, Selectors.guestMarkers, is_sign_in_path(page.url)],
             )
         except BROWSER_ERRORS:
             return False
@@ -645,7 +847,7 @@ class AuthenticatedStrategy:
 
     async def _observe_resources(
         self, page: Page, tag: str, baseline: tuple[float, int] | None
-    ) -> tuple[float, int] | None:
+    ) -> ResourceReading:
         """
         Pace the run from what the document's requests came back with
 
@@ -658,28 +860,29 @@ class AuthenticatedStrategy:
         :param page: Page
         :param tag: str
         :param baseline: tuple the previous reading, or None if there has not been one
-        :return: tuple the reading to compare the next one against
+        :return: ResourceReading the reading to compare the next one against, and whether
+                 LinkedIn refused a request since the baseline, None when nothing can be said
         """
 
         reading = await AuthenticatedStrategy._count_throttled_resources(page)
 
         if reading is None:
-            return baseline
+            return ResourceReading(baseline, None)
 
         if baseline is None or reading[0] != baseline[0]:
-            return reading
+            return ResourceReading(reading, None)
 
         if reading[1] < baseline[1]:
             # The same document holding fewer entries than before has cleared its own buffer,
             # which says as little about how the run is going as a document swap does
-            return reading
+            return ResourceReading(reading, None)
 
         if reading[1] > baseline[1]:
             self._slow_down(tag)
-        else:
-            self._speed_up(tag)
+            return ResourceReading(reading, True)
 
-        return reading
+        self._speed_up(tag)
+        return ResourceReading(reading, False)
 
     @staticmethod
     async def _wait_for_session(page: Page, timeout: float = SESSION_WAIT_TIMEOUT) -> str | None:
@@ -856,8 +1059,8 @@ class AuthenticatedStrategy:
     @staticmethod
     async def _wait_for_container(page: Page, timeout: float = CONTAINER_WAIT_TIMEOUT) -> bool:
         """
-        Wait for the results page to render: a job card, or the results count of a search
-        that matched nothing
+        Wait for the results page to render: a job card, a card of the results column whatever
+        its key, or the results count of a search that matched nothing
         :param page: Page
         :param timeout: float
         :return: bool
@@ -871,7 +1074,7 @@ class AuthenticatedStrategy:
                     await run_script(
                         page,
                         '(selector) => !!document.querySelector(selector)',
-                        Selectors.job_cards,
+                        f'{Selectors.job_cards}, {Selectors.result_cards}',
                         deadline.script_timeout(),
                     )
                     or await run_script(
@@ -1110,7 +1313,7 @@ class AuthenticatedStrategy:
 
     async def _emit_begin(
         self, page: Page, tag: str, location: str, resolved_location: str
-    ) -> None:
+    ) -> int | None:
         """
         Emit the BEGIN event carrying LinkedIn's total result count
 
@@ -1121,7 +1324,7 @@ class AuthenticatedStrategy:
         :param tag: str
         :param location: str the location the search was asked for
         :param resolved_location: str
-        :return: None
+        :return: int the total reported, or None when it could not be read
         """
 
         try:
@@ -1141,6 +1344,8 @@ class AuthenticatedStrategy:
                 resolved_location=resolved_location,
             ),
         )
+
+        return total.total
 
     @staticmethod
     async def _get_job_ids(page: Page, timeout: float = SCRIPT_TIMEOUT) -> list[str] | None:
@@ -1219,6 +1424,60 @@ class AuthenticatedStrategy:
             debug(tag, await AuthenticatedStrategy._describe_page(page))
 
         return job_ids
+
+    @staticmethod
+    async def _require_readable_cards(
+        page: Page, tag: str, job_ids: list[str] | None, pagination_index: int, total: int | None
+    ) -> None:
+        """
+        Fail the run when a results page shows jobs yet none of their ids could be read
+
+        Job ids come from one key on each card. Without this, a page whose cards dropped that key
+        reads as a search that matched nothing, and the run ends cleanly with no result. Only a
+        signed-in LinkedIn page that was not throttled is judged: anywhere else an empty list is
+        what the page holds.
+
+        :param page: Page
+        :param tag: str
+        :param job_ids: list[str] | None the ids read, None when the list could not be read
+        :param pagination_index: int
+        :param total: int | None the total the search reported, None when it could not be read
+        :return: None
+        :raises PageStructureError: when no id was read and the results column holds cards, or
+            the first page reported results
+        """
+
+        if job_ids != []:
+            return
+
+        # A page past the end of the results reports the total of the whole search, so the
+        # total speaks for the first page only
+        reported_results = pagination_index == 0 and total is not None and total > 0
+
+        try:
+            has_cards = bool(
+                await run_script(
+                    page, '(selector) => !!document.querySelector(selector)', Selectors.result_cards
+                )
+            )
+        except BROWSER_ERRORS:
+            has_cards = False
+
+        if not has_cards and not reported_results:
+            return
+
+        if (
+            not await is_on_linkedin(page)
+            or await AuthenticatedStrategy._is_session_lost(page)
+            or await AuthenticatedStrategy._is_guest_page(page)
+            or await AuthenticatedStrategy._is_throttled(page)
+        ):
+            return
+
+        debug(tag, await AuthenticatedStrategy._describe_page(page))
+        raise PageStructureError(
+            f'{PAGE_STRUCTURE_MESSAGE}: the results page shows jobs but no job id could be read'
+        )
 
     @staticmethod
     def _ends_results(tag: str, progress: RunProgress, job_ids: list[str]) -> bool:
@@ -1311,13 +1570,13 @@ class AuthenticatedStrategy:
         page: Page, job_id: str, timeout: float = 5
     ) -> RawJobDetails | None:
         """
-        Wait for the job's id-keyed detail components and read their raw pieces, on the search
-        panel and on the single job page alike.
+        Wait for the job's detail components and read their raw pieces, on the search panel
+        and on the single job page alike.
 
-        The components stream in after their key appears: "About the job" first renders as an
-        empty placeholder, and "About the company" may follow later still. The details are
-        read once the description holds text and the company component has rendered; a job
-        whose company component never renders is read without it when the wait runs out.
+        The components stream in: "About the job" first renders as an empty placeholder, and
+        "About the company" may follow later still. The details are read once the description
+        holds text and the company section has rendered; a job whose company section never
+        renders is read without it when the wait runs out.
 
         :param page: Page
         :param job_id: str
@@ -1512,80 +1771,191 @@ class AuthenticatedStrategy:
             debug(tag, 'Failed to close chat panel')
 
     @staticmethod
-    async def _extract_apply_link(
-        tag: str, page: Page, timeout: float = 4
+    async def _is_dialog_open(page: Page, timeout: float) -> bool:
+        """
+        Whether a modal is open on the page
+        :param page: Page
+        :param timeout: float seconds the page has to answer
+        :return: bool
+        """
+
+        return await run_script(page, DIALOG_OPEN_SCRIPT, DIALOG_SELECTOR, timeout) is True
+
+    @staticmethod
+    async def _dismiss_dialog(tag: str, page: Page) -> None:
+        """
+        Close the modal a server-action apply button opens, which would cover the next card
+
+        React mounts it after the answer arrives, so it is waited for, briefly: an answer that
+        opens no modal is no failure. It costs nothing but a warning when it does not go.
+
+        :param tag: str
+        :param page: Page
+        :return: None
+        """
+
+        try:
+            deadline = Deadline(DIALOG_TIMEOUT)
+            while not await AuthenticatedStrategy._is_dialog_open(page, deadline.script_timeout()):
+                if deadline.is_past():
+                    return
+                await asyncio.sleep(POLL_INTERVAL)
+
+            debug(tag, 'Dismissing the modal of the apply button')
+            await page.keyboard.press('Escape')
+
+            deadline = Deadline(DIALOG_TIMEOUT)
+            while await AuthenticatedStrategy._is_dialog_open(page, deadline.script_timeout()):
+                if deadline.is_past():
+                    warn(tag, 'Failed to dismiss the modal of the apply button: Timeout')
+                    return
+                await asyncio.sleep(POLL_INTERVAL)
+        except BROWSER_ERRORS as e:
+            warn(tag, 'Failed to dismiss the modal of the apply button', e)
+
+    @staticmethod
+    async def _close_tabs(tag: str, tabs: list[Page]) -> None:
+        """
+        Close the tabs the apply button opened; one that fails to close is left behind
+        :param tag: str
+        :param tabs: list[Page]
+        :return: None
+        """
+
+        for tab in tabs:
+            try:
+                await tab.close()
+            except BROWSER_ERRORS as e:
+                debug(tag, 'Failed to close a tab of the apply button', e)
+
+    @staticmethod
+    async def _read_apply_link(
+        tag: str,
+        page: Page,
+        popups: list[Page],
+        navigations: list[Response],
+        deadline: Deadline,
     ) -> ApplyLinkFound | Failure:
         """
-        Click the apply button and read the url of the tab it opens, closing that tab
+        Click the apply button and wait for the apply site: in the answer to the navigation
+        request the click makes, or as the url of the tab it opens
         :param tag: str
-        :param page: Page the results or single job page, left on screen
-        :param timeout: float seconds for the tab to open and reach the apply site
+        :param page: Page
+        :param popups: list[Page] the tabs the click opens, as they open
+        :param navigations: list[Response] the answers to its navigation requests, as they arrive
+        :param deadline: Deadline
         :return: ApplyLinkFound | Failure
         """
 
         source_url = page.url
+        apply_button = page.locator(Selectors.applyBtn)
+
+        if await apply_button.count() == 0:
+            return {'success': False, 'error': 'No apply button'}
+
+        # A trusted click: some buttons answer a scripted one with nothing. A timeout of 0
+        # would be none at all.
+        await apply_button.first.click(timeout=deadline.script_timeout() * 1000)
+
+        debug(tag, 'Try extracting apply link')
+        answers_read = 0
+
+        # What arrived while the click took up the deadline is still looked at once
+        while True:
+            while answers_read < len(navigations):
+                response = navigations[answers_read]
+                answers_read += 1
+                try:
+                    body = await asyncio.wait_for(response.text(), deadline.script_timeout())
+                except BROWSER_ERRORS as e:
+                    debug(tag, 'Failed to read the answer of the apply button', e)
+                    continue
+                apply_link = parse_navigation_apply_link(body)
+                if apply_link:
+                    return {'success': True, 'apply_link': apply_link}
+
+            for popup in popups:
+                # A tab can show about:blank, or the page it was opened from, before it goes
+                # where the button sends it
+                if popup.url not in ('', 'about:blank', source_url):
+                    apply_link = decode_safety_redirect(popup.url) or popup.url
+                    return {'success': True, 'apply_link': apply_link}
+
+            if deadline.is_past():
+                break
+            await asyncio.sleep(POLL_INTERVAL)
+
+        if popups:
+            error = 'Timeout'
+        elif navigations:
+            error = 'No apply link in navigation response'
+        else:
+            error = 'No tab'
+        warn(tag, 'Failed to extract apply link:', error)
+        return {'success': False, 'error': error}
+
+    @staticmethod
+    async def _extract_apply_link(
+        tag: str, page: Page, timeout: float = 4
+    ) -> ApplyLinkFound | Failure:
+        """
+        Click the apply button and read the apply site it leads to
+
+        A button that is a link opens the site in a new tab, which is read. Every tab the click
+        opens is closed. A server-action button asks LinkedIn where to go and opens a modal
+        instead; the answer is read as it passes, and the modal dismissed, never confirmed.
+
+        :param tag: str
+        :param page: Page the results or single job page, left on screen
+        :param timeout: float seconds for the apply site to be known
+        :return: ApplyLinkFound | Failure
+        """
+
         # Only a tab this click opens is read: any other tab may be the user's own
         popups: list[Page] = []
+        navigations: list[Response] = []
 
-        # A function rather than popups.append: Playwright stores its wrapper on the listener
+        # Functions rather than list.append: Playwright stores its wrapper on the listener
         def on_popup(popup: Page) -> None:
             popups.append(popup)
 
+        def on_response(response: Response) -> None:
+            if response.status == 200 and urlsplit(response.url).path.endswith(
+                NAVIGATION_ACTION_PATH
+            ):
+                navigations.append(response)
+
         page.on('popup', on_popup)
+        page.on('response', on_response)
 
         try:
             debug(tag, 'Evaluating selectors', [Selectors.applyBtn])
+            try:
+                result = await AuthenticatedStrategy._read_apply_link(
+                    tag, page, popups, navigations, Deadline(timeout)
+                )
+            except BROWSER_ERRORS as e:
+                # It costs the apply link, not the job
+                warn(tag, 'Failed to extract apply link', e)
+                result = {'success': False, 'error': str(e)}
 
-            clicked = await run_script(
-                page,
-                r"""(selector) => {
-                    const applyBtn = document.querySelector(selector);
+            # Read or not, a tab the click opened is not left open
+            await AuthenticatedStrategy._close_tabs(tag, popups)
 
-                    if (applyBtn) {
-                        applyBtn.click();
-                        return true;
-                    }
+            if navigations:
+                await AuthenticatedStrategy._dismiss_dialog(tag, page)
 
-                    return false;
-                }""",
-                Selectors.applyBtn,
-            )
-
-            if not clicked:
-                return {'success': False, 'error': 'No apply button'}
-
-            debug(tag, 'Try extracting apply link')
-
-            # A tab opened on a url is reported once that url starts to answer, which a slow
-            # site takes its time over
-            deadline = Deadline(timeout)
-
-            while not deadline.is_past():
-                for popup in popups:
-                    # A tab can show about:blank, or the page it was opened from, before it goes
-                    # where the button sends it
-                    if popup.url not in ('', 'about:blank', source_url):
-                        apply_link = popup.url
-                        await popup.close()
-                        return {'success': True, 'apply_link': apply_link}
-
-                await asyncio.sleep(POLL_INTERVAL)
-
-            error = 'Timeout' if popups else 'No tab'
-            warn(tag, 'Failed to extract apply link:', error)
-            return {'success': False, 'error': error}
-        except BROWSER_ERRORS as e:
-            # It costs the apply link, not the job
-            warn(tag, 'Failed to extract apply link', e)
-            return {'success': False, 'error': str(e)}
+            return result
         finally:
             page.remove_listener('popup', on_popup)
+            page.remove_listener('response', on_response)
 
     @staticmethod
     async def _resolve_apply_link(tag: str, page: Page, details: JobDetails) -> str:
         """
         The off-site application URL of an external job: the target of its apply anchor when
-        it has one, otherwise the tab its apply button opens. Easy Apply has none.
+        it has one, otherwise where its apply button leads, read from LinkedIn's answer to a
+        server-action button or from the tab the button opens. Easy Apply has none.
         :param tag: str
         :param page: Page
         :param details: JobDetails
@@ -1664,49 +2034,124 @@ class AuthenticatedStrategy:
 
         return True
 
+    async def _is_newly_throttled(
+        self, page: Page, tag: str, baseline: tuple[float, int] | None
+    ) -> bool:
+        """
+        Whether the document on screen had requests refused since the baseline, slowing the
+        pacer when it had
+        :param page: Page
+        :param tag: str
+        :param baseline: tuple a reading of the same document, or None if there was none
+        :return: bool
+        """
+
+        reading = await AuthenticatedStrategy._count_throttled_resources(page)
+
+        if reading is None or baseline is None or reading[0] != baseline[0]:
+            return False
+
+        if reading[1] <= baseline[1]:
+            return False
+
+        self._slow_down(tag)
+        return True
+
+    async def _pick_location(self, page: Page, tag: str, name: str) -> PickedLocation | None:
+        """
+        Run the picker on the page on screen, telling a throttled list from no match
+
+        LinkedIn refuses the typeahead request as it refuses any other, and the list it leaves
+        empty reads as a name it does not know. A refusal while the picker ran makes no
+        suggestion a failure; a suggestion that did arrive is kept.
+
+        :param page: Page
+        :param tag: str
+        :param name: str
+        :return: PickedLocation, or None when LinkedIn has no suggestion for the name
+        :raises LocationPickerError: when the picker could not be operated, or its list was
+            throttled
+        """
+
+        baseline = await AuthenticatedStrategy._count_throttled_resources(page)
+
+        try:
+            picked = await pick_location(page, name)
+        except LocationPickerError:
+            await self._is_newly_throttled(page, tag, baseline)
+            raise
+
+        if await self._is_newly_throttled(page, tag, baseline) and picked is None:
+            raise LocationPickerError('The location suggestions were throttled')
+
+        return picked
+
     async def resolve_location(self, page: Page, tag: str, name: str) -> PickedLocation | None:
         """
-        Resolve a location name to LinkedIn's first suggestion for it, once per process
+        Resolve a location name to LinkedIn's first suggestion for it; a resolved name is kept
+        for the rest of the process
 
         The picker lives on the search page, so a search without a geoId is opened to reach it,
         which shows the location the account remembers. Nothing is submitted, so that location
-        is left as it was.
+        is left as it was. A picker that fails gets the page reloaded once; no match does not.
 
         :param page: Page
         :param tag: str
         :param name: str
         :return: PickedLocation, or None when LinkedIn has no suggestion for the name
         :raises LocationResolutionError: when the picker could not be operated or its page never
-            rendered; nothing is cached then
+            rendered
+        :raises InvalidCookieException: when LinkedIn refused every session available
+        :raises BrowserClosedError: when the browser closed
         """
 
-        cached, picked = LOCATION_CACHE.get(name)
-        if cached:
+        picked = LOCATION_CACHE.get(name)
+        if picked is not None:
             return picked
 
         if not await self._start(page, tag):
             raise LocationResolutionError('The browser never landed on LinkedIn')
 
+        has_profile = bool(self.scraper.chrome_user_data_dir)
         url = f'{JOBS_SEARCH_RESULTS_URL}?' + urlencode({'keywords': 'jobs'})
 
-        if not await self._open_and_wait(page, tag, url, AuthenticatedStrategy._has_results):
-            debug(tag, await AuthenticatedStrategy._describe_page(page))
+        if not await self._open_results(page, tag, url, has_profile):
             raise LocationResolutionError(
                 'The search page holding the location picker never rendered'
             )
 
+        await self._check_language(page, tag)
+
         try:
-            picked = await pick_location(page, name)
-        except (LocationPickerError, *BROWSER_ERRORS) as e:
-            debug(tag, await AuthenticatedStrategy._describe_page(page))
-            raise LocationResolutionError(
-                f'Could not operate the location picker for {name!r}: {e}'
-            ) from e
+            picked = await self._pick_location(page, tag, name)
+        except (LocationPickerError, PageAnswerError, *BROWSER_ERRORS) as e:
+            AuthenticatedStrategy._require_open(page)
+            warn(tag, f'The location picker failed for {name!r}, reloading the page', e)
+            await asyncio.sleep(self.scraper.pacer.delay)
+
+            if not await self._open_results(page, tag, url, has_profile):
+                raise LocationResolutionError(
+                    'The search page holding the location picker never rendered again'
+                ) from e
+
+            await self._check_language(page, tag)
+
+            try:
+                picked = await self._pick_location(page, tag, name)
+            except (LocationPickerError, PageAnswerError, *BROWSER_ERRORS) as again:
+                AuthenticatedStrategy._require_open(page)
+                debug(tag, await AuthenticatedStrategy._describe_page(page))
+                raise LocationResolutionError(
+                    f'Could not operate the location picker for {name!r}: {again}'
+                ) from again
+
+        if picked is None:
+            # A picker whose page closed under it found no answer
+            AuthenticatedStrategy._require_open(page)
+            return None
 
         LOCATION_CACHE.put(name, picked)
-
-        if picked is not None:
-            info(tag, f'Location {name!r} resolved to {picked.label!r} (geoId {picked.geo_id})')
+        info(tag, f'Location {name!r} resolved to {picked.label!r} (geoId {picked.geo_id})')
 
         return picked
 
@@ -1714,8 +2159,8 @@ class AuthenticatedStrategy:
         """
         Scrape a single job by its id
 
-        The job's own /jobs/view/<id>/ page renders the same id-keyed detail components as
-        the search panel, so that page is opened and its "About the job" component waited for.
+        The job's own /jobs/view/<id>/ page renders the same detail components as the search
+        panel, so that page is opened and its "About the job" section waited for.
 
         :param page: Page
         :param job_id: str
@@ -1753,6 +2198,8 @@ class AuthenticatedStrategy:
             warn(tag, f'The page did not load, nothing can be said about job {job_id}, skip')
             debug(tag, await AuthenticatedStrategy._describe_page(page))
             return
+
+        await self._check_language(page, tag)
 
         if states[-1] == 'not-found':
             warn(tag, f'Job {job_id} not found or no longer available')
@@ -1798,6 +2245,8 @@ class AuthenticatedStrategy:
         if not await self._open_results(page, tag, url, has_profile):
             return None
 
+        await self._check_language(page, tag)
+
         # LinkedIn can apply another location than the geoId asked for
         # The control is waited for only where a location is checked; otherwise it is reported
         # as it stands
@@ -1812,6 +2261,7 @@ class AuthenticatedStrategy:
             )
             if not await self._open_results(page, tag, url, has_profile):
                 return None
+            await self._check_language(page, tag)
             resolved_location = await read_applied_location(page)
             if not location_matches(expected_location, resolved_location):
                 warn(
@@ -1855,7 +2305,7 @@ class AuthenticatedStrategy:
         job_index: int,
         metrics: EventMetrics,
         processed_ids: set[str],
-    ) -> bool:
+    ) -> JobOutcome:
         """
         Scrape one job of the results list and report how it ended
         :param page: Page
@@ -1867,7 +2317,7 @@ class AuthenticatedStrategy:
         :param job_index: int position of the job on its page
         :param metrics: EventMetrics counts of this location, updated in place
         :param processed_ids: set[str] ids delivered for this location, updated in place
-        :return: bool whether the session was found lost after the job failed
+        :return: JobOutcome 'session-lost' when the job failed on a session LinkedIn has cleared
         """
 
         try:
@@ -1879,12 +2329,12 @@ class AuthenticatedStrategy:
                 # thrown away, so there is no job here to have failed
                 if load_card_result['missing']:
                     debug(tag, load_card_result['error'])
-                    return False
+                    return 'ignored'
 
                 error(tag, load_card_result['error'], exc_info=False)
                 info(tag, 'Failed to process')
                 metrics.failed += 1
-                return await AuthenticatedStrategy._is_session_lost(page)
+                return await AuthenticatedStrategy._failed_outcome(page)
 
             card = await run_script(
                 page, READ_JOB_CARD_SCRIPT, [get_job_card_selector(job_id), job_id]
@@ -1892,7 +2342,7 @@ class AuthenticatedStrategy:
 
             if not card:
                 debug(tag, f'Job {job_id} is no longer in the results list')
-                return False
+                return 'ignored'
 
             job = parse_job_record(read_job_record(card))
 
@@ -1900,7 +2350,7 @@ class AuthenticatedStrategy:
             if query.options.skip_promoted_jobs and job.promoted:
                 info(tag, 'Skipped because promoted')
                 metrics.skipped += 1
-                return False
+                return 'ignored'
 
             # Opening the card loads its detail panel, which is what LinkedIn fetches
             # per job, and so what a throttle shows up on
@@ -1919,7 +2369,7 @@ class AuthenticatedStrategy:
                 error(tag, 'Timeout on loading job details', exc_info=False)
                 info(tag, 'Failed to process')
                 metrics.failed += 1
-                return await AuthenticatedStrategy._is_session_lost(page)
+                return await AuthenticatedStrategy._failed_outcome(page)
 
             details = parse_job_details(raw_details, datetime.now())
             data = job.event_data(
@@ -1951,7 +2401,7 @@ class AuthenticatedStrategy:
 
             # Every remaining job of this page would fail the same way, so a lost
             # session leaves the page to the pagination loop, which rebuilds it
-            session_lost = await AuthenticatedStrategy._is_session_lost(page)
+            outcome = await AuthenticatedStrategy._failed_outcome(page)
 
             try:
                 error(tag, e, traceback.format_exc())
@@ -1960,9 +2410,39 @@ class AuthenticatedStrategy:
                 info(tag, 'Failed to process')
                 metrics.failed += 1
 
-            return session_lost
+            return outcome
 
-        return False
+        return 'processed'
+
+    @staticmethod
+    async def _failed_outcome(page: Page) -> JobOutcome:
+        """
+        Say whether a job that failed did so on a session LinkedIn has cleared
+        :param page: Page
+        :return: JobOutcome
+        """
+
+        return 'session-lost' if await AuthenticatedStrategy._is_session_lost(page) else 'failed'
+
+    @staticmethod
+    async def _count_failure(page: Page, tag: str, progress: RunProgress) -> None:
+        """
+        Add a failed job to the streak, ending the run once the streak is long enough to mean
+        that the page has changed rather than that a job was not served
+        :param page: Page
+        :param tag: str
+        :param progress: RunProgress holding the streak, updated in place
+        :return: None
+        :raises PageStructureError: when MAX_CONSECUTIVE_JOB_FAILURES jobs failed in a row
+        """
+
+        if not progress.record_failure():
+            return
+
+        debug(tag, await AuthenticatedStrategy._describe_page(page))
+        raise PageStructureError(
+            f'{PAGE_STRUCTURE_MESSAGE}: {MAX_CONSECUTIVE_JOB_FAILURES} jobs in a row failed'
+        )
 
     async def _reopen_with_new_session(
         self,
@@ -1992,7 +2472,13 @@ class AuthenticatedStrategy:
 
         # Every credential is tried again here, and the page is opened once more with
         # whatever session comes out of it
-        return await self._open_results(page, tag, url, has_profile)
+        if not await self._open_results(page, tag, url, has_profile):
+            return False
+
+        # A rebuilt session starts the streak over: the jobs before it may have failed on the
+        # session it replaces
+        progress.reset_failures()
+        return True
 
     async def _scrape_page_of_jobs(
         self,
@@ -2019,11 +2505,19 @@ class AuthenticatedStrategy:
         :param progress: RunProgress of this location, updated in place
         :param throttled_resources: tuple[float, int] | None the last throttle reading
         :return: PageOfJobs
+        :raises PageStructureError: when MAX_CONSECUTIVE_JOB_FAILURES jobs failed in a row
         """
 
         job_tag = f'[{query.query}][{location}]'
         next_index = 0
         session_lost = False
+
+        # A page opened since the last reading is a document of its own, so its first job is
+        # compared against this one. What the document was refused before it says nothing about
+        # any job.
+        baseline = await AuthenticatedStrategy._count_throttled_resources(page)
+        if baseline is not None:
+            throttled_resources = baseline
 
         # Jobs loop
         while progress.wants_more(metrics.processed) and next_index < len(job_ids):
@@ -2044,7 +2538,7 @@ class AuthenticatedStrategy:
 
             await AuthenticatedStrategy._close_stray_tabs(page, job_tag)
 
-            session_lost = await self._scrape_listed_job(
+            outcome = await self._scrape_listed_job(
                 page,
                 job_tag,
                 query,
@@ -2060,10 +2554,18 @@ class AuthenticatedStrategy:
             # details is exactly the throttle this is here to notice, and it leaves through
             # the failure paths rather than the successful one. A job the caller stopped asks
             # the page nothing more.
-            throttled_resources = await self._observe_resources(page, job_tag, throttled_resources)
+            observed = await self._observe_resources(page, job_tag, throttled_resources)
+            throttled_resources = observed.reading
 
-            if session_lost:
+            if outcome == 'processed':
+                progress.reset_failures()
+            elif outcome == 'session-lost':
+                session_lost = True
                 break
+            # A job LinkedIn refused to serve was throttled, which says nothing about the page,
+            # and a job nothing can be said about is not held against it either
+            elif outcome == 'failed' and observed.refused is False:
+                await AuthenticatedStrategy._count_failure(page, job_tag, progress)
 
         return PageOfJobs(next_index, session_lost, throttled_resources)
 
@@ -2123,6 +2625,8 @@ class AuthenticatedStrategy:
         # BEGIN carries the total result count and must fire exactly once per location, so it
         # is guarded against the re-entry that a mid-run session recovery causes.
         begin_emitted = False
+        # The total the first page of results reported, None when it could not be read
+        total: int | None = None
 
         # Pagination loop
         while progress.wants_more(metrics.processed):
@@ -2152,7 +2656,11 @@ class AuthenticatedStrategy:
 
             if not begin_emitted:
                 begin_emitted = True
-                await self._emit_begin(page, tag, location, resolved_location)
+                total = await self._emit_begin(page, tag, location, resolved_location)
+
+            await AuthenticatedStrategy._require_readable_cards(
+                page, tag, job_ids, pagination_index, total
+            )
 
             if job_ids is None or AuthenticatedStrategy._ends_results(tag, progress, job_ids):
                 break

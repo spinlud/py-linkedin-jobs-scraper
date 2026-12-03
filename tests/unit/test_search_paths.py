@@ -16,7 +16,7 @@ from linkedin_jobs_scraper.query import Query, QueryOptions
 from linkedin_jobs_scraper.strategies import authenticated_strategy
 from linkedin_jobs_scraper.utils.browser import Error
 from linkedin_jobs_scraper.utils.location_picker import (
-    READ_CONTROL_LABEL_SCRIPT,
+    READ_CONTROL_TEXT_SCRIPT,
     LocationCache,
     PickedLocation,
 )
@@ -59,8 +59,8 @@ class ResultsBrowser(FakePage):
             return list(self._job_ids)
         if script == authenticated_strategy.RESULTS_TOTAL_TEXT_SCRIPT:
             return '0 results' if self.pages == ([],) else ''
-        if script == READ_CONTROL_LABEL_SCRIPT:
-            return f'Location {next(self.labels, "Italy")}'
+        if script == READ_CONTROL_TEXT_SCRIPT:
+            return next(self.labels, 'Italy')
         if script == authenticated_strategy.READ_JOB_CARD_SCRIPT:
             assert isinstance(arg, list)
             if arg[1] in self.cards_gone:

@@ -76,8 +76,51 @@ class FakeContext:
             self.cookie_jar.pop(name, None)
 
 
+class FakeResponse:
+    """A response to a request of the page."""
+
+    def __init__(self, url: str, body: str, status: int = 200) -> None:
+        self.url = url
+        self.status = status
+        self.body = body
+
+    async def text(self) -> str:
+        return self.body
+
+
+class FakeLocator:
+    """The elements a selector matches on a page."""
+
+    def __init__(self, page: FakePage, selector: str) -> None:
+        self.page = page
+        self.selector = selector
+
+    async def count(self) -> int:
+        return self.page.count_matches(self.selector)
+
+    @property
+    def first(self) -> FakeLocator:
+        return self
+
+    async def click(self, timeout: float | None = None) -> None:
+        self.page.click(self.selector, timeout)
+
+
+class FakeKeyboard:
+    def __init__(self, page: FakePage) -> None:
+        self.page = page
+
+    async def press(self, key: str) -> None:
+        self.page.press(key)
+
+
 class FakePage:
     """A browser signed in to LinkedIn and showing a results page with JOB_IDS on it."""
+
+    # Whether the job shows a button to apply on the company's site
+    has_apply_button = False
+    # Whether a modal covers the page
+    dialog_open = False
 
     def __init__(self, broken_job_id: str | None = None) -> None:
         self.broken_job_id = broken_job_id
@@ -87,7 +130,10 @@ class FakePage:
         # The isolated_context of every evaluate, None when it was left to its default
         self.worlds: list[bool | None] = []
         self.closed = False
-        self.popup_listeners: list[Callable[[FakePage], object]] = []
+        self.listeners: dict[str, list[Callable[[FakePage | FakeResponse], object]]] = {
+            'popup': [],
+            'response': [],
+        }
 
     async def goto(self, url: str, wait_until: str | None = None) -> None:
         self.navigate(url)
@@ -104,26 +150,60 @@ class FakePage:
     def is_closed(self) -> bool:
         return self.closed
 
-    def on(self, event: str, listener: Callable[[FakePage], object]) -> None:
+    def on(self, event: str, listener: Callable[[FakePage | FakeResponse], object]) -> None:
         assert event in ('popup', 'response')
-        if event == 'response':
-            # No response is ever reported: every navigation here succeeds
-            return
         # Playwright stores its wrapper on the listener, which a builtin method cannot carry
         # ruff: ignore[B010] an attribute set the way Playwright sets it, on any callable
         setattr(listener, '_pw_impl_instance_', listener)
-        self.popup_listeners.append(listener)
+        self.listeners[event].append(listener)
 
-    def remove_listener(self, event: str, listener: Callable[[FakePage], object]) -> None:
+    def remove_listener(
+        self, event: str, listener: Callable[[FakePage | FakeResponse], object]
+    ) -> None:
         assert event in ('popup', 'response')
-        if event == 'popup':
-            self.popup_listeners.remove(listener)
+        self.listeners[event].remove(listener)
+
+    @property
+    def popup_listeners(self) -> list[Callable[[FakePage | FakeResponse], object]]:
+        return self.listeners['popup']
 
     def open_popup(self, popup: FakePage) -> None:
         """A tab this page opens, as a click on a link to a new window does."""
         self.context.tabs.append(popup)
-        for listener in list(self.popup_listeners):
+        for listener in list(self.listeners['popup']):
             listener(popup)
+
+    def respond(self, response: FakeResponse) -> None:
+        """A response to a request of this page."""
+        for listener in list(self.listeners['response']):
+            listener(response)
+
+    def locator(self, selector: str) -> FakeLocator:
+        return FakeLocator(self, selector)
+
+    @property
+    def keyboard(self) -> FakeKeyboard:
+        return FakeKeyboard(self)
+
+    def count_matches(self, selector: str) -> int:
+        """How many elements the selector matches; only the apply button is looked for."""
+        assert selector == authenticated_strategy.Selectors.applyBtn
+        return 1 if self.has_apply_button else 0
+
+    def click(self, selector: str, timeout: float | None) -> None:
+        # Playwright reads a timeout of 0 as none at all
+        assert timeout is not None
+        assert timeout > 0
+        assert selector == authenticated_strategy.Selectors.applyBtn
+        assert self.has_apply_button
+        self.click_apply()
+
+    def click_apply(self) -> None:
+        """What a click on the apply button does: nothing here."""
+
+    def press(self, key: str) -> None:
+        if key == 'Escape':
+            self.dialog_open = False
 
     async def close(self) -> None:
         self.closed = True
@@ -138,6 +218,8 @@ class FakePage:
         if script == authenticated_strategy.READ_JOB_DETAILS_SCRIPT:
             assert isinstance(arg, str)
             return self.read_details(arg)
+        if script == authenticated_strategy.DIALOG_OPEN_SCRIPT:
+            return self.dialog_open
         if 'document.location.hostname' in script:
             return 'www.linkedin.com'
         if "'rendered'" in script:
@@ -304,7 +386,8 @@ def test_a_pace_that_cannot_be_read_is_a_warning_and_leaves_the_pace_alone(
     assert errors == []
     assert scraper.pacer.delay == pace
     assert scraper.pacer.throttled_count == 0
-    assert sum('Failed to read the pace' in message for message in caplog.messages) == 2
+    # Once as the page opens, then once after each job
+    assert sum('Failed to read the pace' in message for message in caplog.messages) == 3
 
 
 def test_a_page_status_that_cannot_be_read_does_not_end_a_search_in_error(

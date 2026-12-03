@@ -17,6 +17,13 @@ Notable releases of `linkedin-jobs-scraper` are recorded here, in the format of
 - A `proxy` URL parameter of `LinkedinScraper` and `sign_in`, and `--proxy` with `LI_PROXY` as its
   fallback on the CLI. Its credentials are never printed; a proxy that refuses them raises
   `ProxyAuthenticationError`.
+- `PageStructureError`, raised when LinkedIn's page no longer has the structure the scraper reads:
+  5 jobs in a row fail with the session held and nothing throttled, or a results page shows jobs
+  but none of their ids can be read. It ends the run, which used to go on failing every job or
+  report "No jobs found"; the CLI prints it on one line and exits with code `1`.
+- A warning, once a run, when the signed in account shows LinkedIn in another language than
+  English. The README now requires an English interface: other languages leave fields read from
+  LinkedIn's text empty.
 
 ### Changed
 
@@ -57,6 +64,15 @@ Notable releases of `linkedin-jobs-scraper` are recorded here, in the format of
 - Every job ended in "Timeout on loading job details": LinkedIn no longer keys the "About the
   job" section by the job id. It is found as the posting in the column holding a link to the job,
   whatever the account's language.
+- LinkedIn's new logged out home and sign in pages are recognised as logged out again: they no
+  longer carry the classes the scraper looked for, so a session refused onto them skipped the
+  location instead of authenticating again. A sign in path counts only in the url's path, never
+  in its query string, and the signed in navigation is recognised by more than one anchor.
+- The company of a job (its employee count) is found by its link, not by a key built from the
+  job id, and a company bio arriving before the posting on the single job page is no longer read
+  as the job description.
+- The location applied to a search is read from the location control's text, which does not
+  depend on the English "Location" label.
 - A page that navigates off LinkedIn while the session is checked is no longer taken for a lost
   session, which made the run authenticate again.
 - A search with a `limit` stops paginating when LinkedIn repeats its last page of results, or at
@@ -69,10 +85,17 @@ Notable releases of `linkedin-jobs-scraper` are recorded here, in the format of
   taken for a wrong location or a lost session.
 - A browser that exits mid-query ends that query with an `ERROR` event, instead of waiting out
   every remaining job and ending as if the search were done; the next query opens a new browser.
-- Location suggestions that could never be read skip the location as unresolved, instead of
-  being remembered for the rest of the process as a name LinkedIn does not know.
+- A location name is no longer skipped as "The location textbox never appeared" after one lost
+  click, nor as "matches no LinkedIn location" when the picker's textbox kept part of the
+  account's location, its suggestions were throttled, or the suggestions could never be read. The
+  picker gets a second click, the textbox is read back and typed into once more, a refused
+  suggestions request slows the run, and a picker that fails gets its page reloaded once. A name
+  with no match is asked again on its next search instead of being remembered as unknown.
 - Ctrl-C while the headless User-Agent is probed reaches the caller even when the probe's browser
   then fails to close, and Ctrl-C in a callback no longer asks the page for one more reading.
+- `apply_link` is no longer empty for an external job whose apply control is a button rather than
+  a link: its site is read from LinkedIn's answer to the click, and the "Share your profile?"
+  modal the click opens is dismissed with Escape, never confirmed.
 - `on` accepts any callback that can be called with the event's arguments, such as one with
   parameters of its own defaults, and refuses one with keyword-only parameters. A `once`
   callback runs once even when a later callback raises, and a callback added or removed by
