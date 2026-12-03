@@ -1664,49 +1664,117 @@ class AuthenticatedStrategy:
 
         return True
 
+    async def _is_newly_throttled(
+        self, page: Page, tag: str, baseline: tuple[float, int] | None
+    ) -> bool:
+        """
+        Whether the document on screen had requests refused since the baseline, slowing the
+        pacer when it had
+        :param page: Page
+        :param tag: str
+        :param baseline: tuple a reading of the same document, or None if there was none
+        :return: bool
+        """
+
+        reading = await AuthenticatedStrategy._count_throttled_resources(page)
+
+        if reading is None or baseline is None or reading[0] != baseline[0]:
+            return False
+
+        if reading[1] <= baseline[1]:
+            return False
+
+        self._slow_down(tag)
+        return True
+
+    async def _pick_location(self, page: Page, tag: str, name: str) -> PickedLocation | None:
+        """
+        Run the picker on the page on screen, telling a throttled list from no match
+
+        LinkedIn refuses the typeahead request as it refuses any other, and the list it leaves
+        empty reads as a name it does not know. A refusal while the picker ran makes no
+        suggestion a failure; a suggestion that did arrive is kept.
+
+        :param page: Page
+        :param tag: str
+        :param name: str
+        :return: PickedLocation, or None when LinkedIn has no suggestion for the name
+        :raises LocationPickerError: when the picker could not be operated, or its list was
+            throttled
+        """
+
+        baseline = await AuthenticatedStrategy._count_throttled_resources(page)
+
+        try:
+            picked = await pick_location(page, name)
+        except LocationPickerError:
+            await self._is_newly_throttled(page, tag, baseline)
+            raise
+
+        if await self._is_newly_throttled(page, tag, baseline) and picked is None:
+            raise LocationPickerError('The location suggestions were throttled')
+
+        return picked
+
     async def resolve_location(self, page: Page, tag: str, name: str) -> PickedLocation | None:
         """
         Resolve a location name to LinkedIn's first suggestion for it, once per process
 
         The picker lives on the search page, so a search without a geoId is opened to reach it,
         which shows the location the account remembers. Nothing is submitted, so that location
-        is left as it was.
+        is left as it was. A picker that fails gets the page reloaded once; no match does not.
 
         :param page: Page
         :param tag: str
         :param name: str
         :return: PickedLocation, or None when LinkedIn has no suggestion for the name
         :raises LocationResolutionError: when the picker could not be operated or its page never
-            rendered; nothing is cached then
+            rendered
+        :raises InvalidCookieException: when LinkedIn refused every session available
+        :raises BrowserClosedError: when the browser closed
         """
 
-        cached, picked = LOCATION_CACHE.get(name)
-        if cached:
+        picked = LOCATION_CACHE.get(name)
+        if picked is not None:
             return picked
 
         if not await self._start(page, tag):
             raise LocationResolutionError('The browser never landed on LinkedIn')
 
+        has_profile = bool(self.scraper.chrome_user_data_dir)
         url = f'{JOBS_SEARCH_RESULTS_URL}?' + urlencode({'keywords': 'jobs'})
 
-        if not await self._open_and_wait(page, tag, url, AuthenticatedStrategy._has_results):
-            debug(tag, await AuthenticatedStrategy._describe_page(page))
+        if not await self._open_results(page, tag, url, has_profile):
             raise LocationResolutionError(
                 'The search page holding the location picker never rendered'
             )
 
         try:
-            picked = await pick_location(page, name)
-        except (LocationPickerError, *BROWSER_ERRORS) as e:
-            debug(tag, await AuthenticatedStrategy._describe_page(page))
-            raise LocationResolutionError(
-                f'Could not operate the location picker for {name!r}: {e}'
-            ) from e
+            picked = await self._pick_location(page, tag, name)
+        except (LocationPickerError, PageAnswerError, *BROWSER_ERRORS) as e:
+            AuthenticatedStrategy._require_open(page)
+            warn(tag, f'The location picker failed for {name!r}, reloading the page', e)
+            await asyncio.sleep(self.scraper.pacer.delay)
+
+            if not await self._open_results(page, tag, url, has_profile):
+                raise LocationResolutionError(
+                    'The search page holding the location picker never rendered again'
+                ) from e
+
+            try:
+                picked = await self._pick_location(page, tag, name)
+            except (LocationPickerError, PageAnswerError, *BROWSER_ERRORS) as again:
+                AuthenticatedStrategy._require_open(page)
+                debug(tag, await AuthenticatedStrategy._describe_page(page))
+                raise LocationResolutionError(
+                    f'Could not operate the location picker for {name!r}: {again}'
+                ) from again
+
+        if picked is None:
+            return None
 
         LOCATION_CACHE.put(name, picked)
-
-        if picked is not None:
-            info(tag, f'Location {name!r} resolved to {picked.label!r} (geoId {picked.geo_id})')
+        info(tag, f'Location {name!r} resolved to {picked.label!r} (geoId {picked.geo_id})')
 
         return picked
 

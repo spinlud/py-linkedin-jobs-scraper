@@ -13,7 +13,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Iterator, Mapping
 from time import monotonic
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 from .job_record import RawAnchor, RawJobDetails, RawJobRecord
 
@@ -165,13 +165,30 @@ def _read_suggestion(answer: object) -> dict[str, str]:
     }
 
 
-def read_suggestions(answer: object) -> Iterator[dict[str, str]]:
-    # Nothing is answered while the list is not on the page
-    if not answer:
-        return
+def read_suggestions(answer: list[object]) -> Iterator[dict[str, str]]:
     # Read one at a time, so a pick stops before the suggestions after it
-    for suggestion in as_list(answer, 'suggestions'):
+    for suggestion in answer:
         yield _read_suggestion(suggestion)
+
+
+class PickerState(NamedTuple):
+    """What the location picker shows: the text of its textbox and its list of suggestions,
+    each None while it is not on the page"""
+
+    editor_text: str | None
+    suggestions: Iterator[dict[str, str]] | None
+
+
+def read_picker_state(answer: object) -> PickerState:
+    raw = as_mapping(answer, 'picker state')
+    editor_text = read_value(raw, 'editor_text')
+    suggestions = read_value(raw, 'suggestions')
+    return PickerState(
+        editor_text=None if editor_text is None else as_str(editor_text, 'editor_text'),
+        suggestions=None
+        if suggestions is None
+        else read_suggestions(as_list(suggestions, 'suggestions')),
+    )
 
 
 def read_throttle_reading(answer: object) -> tuple[float, int]:

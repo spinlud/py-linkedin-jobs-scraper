@@ -1,10 +1,40 @@
+import asyncio
+
 import pytest
 
 from linkedin_jobs_scraper.utils.location_picker import (
     applied_location_name,
     is_worldwide,
     location_matches,
+    read_applied_location,
 )
+from tests.unit.test_job_events import install_fake_clock
+
+
+class LabelPage:
+    """A page whose location control answers each of `labels` in turn, the last one ever after."""
+
+    def __init__(self, *labels: object) -> None:
+        self.labels = list(labels)
+
+    async def evaluate(self, _script: str, _arg: object = None) -> object:
+        return self.labels.pop(0) if len(self.labels) > 1 else self.labels[0]
+
+
+@pytest.mark.parametrize('misread', [1, ['Location Italy']])
+def test_a_control_label_read_wrong_is_read_again(
+    monkeypatch: pytest.MonkeyPatch, misread: object
+) -> None:
+    install_fake_clock(monkeypatch)
+    page = LabelPage(misread, 'Location Italy')
+
+    assert asyncio.run(read_applied_location(page)) == 'Italy'  # type: ignore[arg-type]  # a fake page
+
+
+def test_a_control_label_never_read_names_no_location(monkeypatch: pytest.MonkeyPatch) -> None:
+    install_fake_clock(monkeypatch)
+
+    assert asyncio.run(read_applied_location(LabelPage(1))) == ''  # type: ignore[arg-type]  # a fake page
 
 
 @pytest.mark.parametrize(

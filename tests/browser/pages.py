@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 from html import escape
+from urllib.parse import urlencode
 
 from linkedin_jobs_scraper.utils.job_record import RawJobDetails, RawJobRecord
 from tests.unit.test_job_details import FRESH, REPOSTED, SAFETY_HREF, details
@@ -134,16 +136,164 @@ OPEN_CARDS = f"""
         streamDetails(panel);
     }}
     document.addEventListener('click', event => {{
-        const card = event.target.closest('[role="button"]');
+        const card = event.target.closest('[componentkey^="job-card-component-ref-"]');
         if (card) {{
             openDetails(card.getAttribute('componentkey').replace(/[^0-9]/g, ''));
         }}
     }});
 """
 
-# The parts a page of results streams in: the first card comes with the page, the others later
-SEARCH = (
-    f'{HEAD}{NAVIGATION}<button aria-label="Location Italy"></button><p>99+ results</p>'
-    f'<main></main><script>{STREAM_DETAILS}{OPEN_CARDS}</script>' + _cards(CARDS[:1]),
-    _cards(CARDS[1:]),
-)
+# The locations the picker knows, as LinkedIn labels them, in the order it suggests them
+LOCATIONS = {
+    '103350119': 'Italy',
+    '101282230': 'Germany',
+    '106967730': 'Berlin, Germany',
+    '100545973': 'Bavaria, Germany',
+    '103644278': 'United States',
+    '106932364': 'Rome, Latium, Italy',
+}
+# The location the account remembers, applied to a search without a geoId
+ACCOUNT_GEO_ID = '103350119'
+
+HISTORY_ORIGIN = 'JOB_SEARCH_PAGE_LOCATION_HISTORY'
+SUGGESTION_ORIGIN = 'JOB_SEARCH_PAGE_LOCATION_SUGGESTION'
+AUTOCOMPLETE_ORIGIN = 'JOB_SEARCH_PAGE_LOCATION_AUTOCOMPLETE'
+
+# What the list holds before anything is typed: the account's recent locations, then LinkedIn's
+# own picks
+INITIAL_SUGGESTIONS = [
+    (HISTORY_ORIGIN, '103644278'),
+    (HISTORY_ORIGIN, '101282230'),
+    (SUGGESTION_ORIGIN, '106932364'),
+    (SUGGESTION_ORIGIN, '103350119'),
+]
+
+LOCATIONS_PATH = '/fake/locations'
+
+
+def _suggestion(origin: str, geo_id: str) -> str:
+    query = urlencode({'keywords': 'jobs', 'origin': origin, 'geoId': geo_id})
+    href = f'https://www.linkedin.com/jobs/search-results/?{query}'
+    return f'<a tabindex="0" href="{escape(href)}"><div><p><span>{escape(LOCATIONS[geo_id])}</span></p></div></a>'
+
+
+def autocomplete(typed: str) -> str:
+    """The suggestions for a typed name: the locations with a part that starts with it"""
+    typed = typed.strip().lower()
+    return ''.join(
+        _suggestion(AUTOCOMPLETE_ORIGIN, geo_id)
+        for geo_id, label in LOCATIONS.items()
+        if typed and any(part.strip().lower().startswith(typed) for part in label.split(','))
+    )
+
+
+def _location_control(label: str) -> str:
+    return f"""
+        <div componentkey="searchResultsHeaderComponent" id="searchResultsHeaderComponent">
+            <p>99+ results</p>
+            <div role="button" tabindex="0" aria-label="Location {escape(label)}"
+                componentkey="6ab1d1d3-a41e-4e5c-890f-d288cc905e65" aria-expanded="false">
+                <div componentkey="6ab1d1d3-a41e-4e5c-890f-d288cc905e65">
+                    <svg id="location-dot-outline-small" aria-hidden="true" width="16" height="16"></svg>
+                    <p>{escape(label)}</p>
+                    <svg id="caret-down-fill-small" aria-hidden="true" width="16" height="16"></svg>
+                </div>
+            </div>
+        </div>
+        <div id="location-picker"></div>
+    """
+
+
+# The picker a click on the location control opens: a ProseMirror textbox holding the applied
+# location, and the list of suggestions, fetched for what is typed once the typing pauses. A
+# refused fetch leaves the list empty. Some clicks can be ignored, as a click is lost while the
+# page hydrates, and the first Backspace can delete only the last character, as a DOM selection
+# leaves a ProseMirror editor.
+LOCATION_PICKER = """
+    const control = document.querySelector('[aria-label^="Location "]');
+    const host = document.getElementById('location-picker');
+    let ignoredClicks = PICKER.ignoredClicks;
+    let corruptClear = PICKER.corruptClear;
+    const normalized = text => text.split(/\\s+/).filter(Boolean).join(' ');
+    control.addEventListener('click', () => {
+        if (ignoredClicks > 0) {
+            ignoredClicks--;
+            return;
+        }
+        if (host.firstChild) {
+            host.replaceChildren();
+            control.setAttribute('aria-expanded', 'false');
+            return;
+        }
+        control.setAttribute('aria-expanded', 'true');
+        host.innerHTML = `
+            <div data-testid="ui-core-tiptap-text-editor-wrapper">
+                <div contenteditable="true" role="textbox" dir="auto" tabindex="0"
+                    aria-label="Location" aria-placeholder="City, state, or country"
+                    translate="no" class="tiptap ProseMirror"
+                    componentkey="LocationTypeahead_TextEditor"><p></p></div>
+            </div>
+            <div id="semanticSearchBoxLocationList"
+                componentkey="semanticSearchBoxLocationList">${PICKER.initial}</div>`;
+        const editor = host.querySelector('[contenteditable]');
+        const list = host.querySelector('#semanticSearchBoxLocationList');
+        editor.querySelector('p').textContent = PICKER.applied;
+        let timer;
+        editor.addEventListener('keydown', event => {
+            const paragraph = editor.querySelector('p');
+            if (event.key !== 'Backspace' || !corruptClear || !paragraph) {
+                return;
+            }
+            corruptClear = false;
+            event.preventDefault();
+            paragraph.textContent = paragraph.textContent.slice(0, -1);
+            const range = document.createRange();
+            range.selectNodeContents(paragraph);
+            range.collapse(false);
+            getSelection().removeAllRanges();
+            getSelection().addRange(range);
+        });
+        editor.addEventListener('input', () => {
+            clearTimeout(timer);
+            timer = setTimeout(async () => {
+                const typed = normalized(editor.innerText);
+                if (!typed) {
+                    list.innerHTML = PICKER.initial;
+                    return;
+                }
+                const response = await fetch('LOCATIONS_PATH?q=' + encodeURIComponent(typed));
+                const html = response.ok ? await response.text() : '';
+                if (normalized(editor.innerText) === typed) {
+                    list.innerHTML = html;
+                }
+            }, 300);
+        });
+    });
+""".replace('LOCATIONS_PATH', LOCATIONS_PATH)
+
+
+def search(
+    geo_id: str | None, ignored_clicks: int = 0, corrupt_clear: bool = False
+) -> tuple[str, ...]:
+    """
+    The parts a page of results streams in: the first card comes with the page, the others later
+    :param geo_id: str | None the geoId searched, None for the account's location
+    :param ignored_clicks: int how many clicks on the location control open nothing
+    :param corrupt_clear: bool whether the first Backspace in the picker's textbox deletes one
+        character only
+    """
+    applied = LOCATIONS.get(geo_id or ACCOUNT_GEO_ID, LOCATIONS[ACCOUNT_GEO_ID])
+    picker = {
+        'applied': applied,
+        'ignoredClicks': ignored_clicks,
+        'corruptClear': corrupt_clear,
+        'initial': ''.join(_suggestion(origin, geo) for origin, geo in INITIAL_SUGGESTIONS),
+    }
+    # Escaped so the JSON cannot end the script element
+    config = json.dumps(picker).replace('</', '<\\/')
+    return (
+        f'{HEAD}{NAVIGATION}{_location_control(applied)}<main></main>'
+        f'<script>{STREAM_DETAILS}{OPEN_CARDS}</script>'
+        f'<script>const PICKER = {config};{LOCATION_PICKER}</script>' + _cards(CARDS[:1]),
+        _cards(CARDS[1:]),
+    )

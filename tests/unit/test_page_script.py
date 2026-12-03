@@ -27,6 +27,7 @@ from linkedin_jobs_scraper.utils.page_script import (
     read_job_details,
     read_job_record,
     read_list,
+    read_picker_state,
     read_str,
     read_suggestions,
     read_texts,
@@ -108,7 +109,7 @@ SCRIPTS = sorted(
 
 def test_the_module_scripts_are_found() -> None:
     names = {name.rsplit('.', 1)[1] for name, _ in SCRIPTS}
-    assert {'GET_JOB_IDS_SCRIPT', 'READ_SUGGESTIONS_SCRIPT'} <= names
+    assert {'GET_JOB_IDS_SCRIPT', 'READ_PICKER_STATE_SCRIPT'} <= names
 
 
 @pytest.mark.parametrize('name, script', SCRIPTS)
@@ -215,9 +216,38 @@ def test_suggestions_are_read_as_the_page_gave_them() -> None:
     assert list(read_suggestions([SUGGESTION])) == [SUGGESTION]
 
 
-@pytest.mark.parametrize('answer', [None, []])
-def test_a_list_not_on_the_page_holds_no_suggestion(answer: object) -> None:
-    assert list(read_suggestions(answer)) == []
+def test_an_empty_list_holds_no_suggestion() -> None:
+    assert list(read_suggestions([])) == []
+
+
+def test_the_picker_state_is_read_as_the_page_gave_it() -> None:
+    state = read_picker_state({'editor_text': 'Rome\n', 'suggestions': [SUGGESTION]})
+
+    assert state.editor_text == 'Rome\n'
+    assert state.suggestions is not None
+    assert list(state.suggestions) == [SUGGESTION]
+
+
+def test_a_picker_not_on_the_page_reads_as_absent() -> None:
+    state = read_picker_state({'editor_text': None, 'suggestions': None})
+
+    assert state.editor_text is None
+    assert state.suggestions is None
+
+
+@pytest.mark.parametrize(
+    'answer, field',
+    [
+        (None, 'picker state'),
+        ({'suggestions': []}, 'editor_text'),
+        ({'editor_text': ''}, 'suggestions'),
+        ({'editor_text': 1, 'suggestions': []}, 'editor_text'),
+        ({'editor_text': '', 'suggestions': {}}, 'suggestions'),
+    ],
+)
+def test_the_picker_state_names_its_wrong_field(answer: object, field: str) -> None:
+    with pytest.raises(PageAnswerError, match=f'^{field}: '):
+        read_picker_state(answer)
 
 
 @pytest.mark.parametrize('suggestion', [{}, {'href': None, 'text': None}])

@@ -37,6 +37,17 @@ class FakeLinkedin:
         self.requests: list[Request] = []
         # Ids of the jobs whose details are refused the first time they are asked for
         self.throttled_once: set[str] = set()
+        # How many clicks on the location control of each search page open nothing
+        self.picker_ignored_clicks = 0
+        # How many search pages, from the first, ignore every click on their location control
+        self.picker_fail_loads = 0
+        # Seconds the location suggestions take to answer
+        self.picker_delay: float = 0
+        # Whether the first request for location suggestions is refused
+        self.picker_throttled_once = False
+        # Whether the first Backspace in the picker's textbox deletes only its last character
+        self.picker_corrupt_clear_once = False
+        self._search_loads = 0
 
         class Handler(BaseHTTPRequestHandler):
             # Ends the connections Chrome opens ahead of need and never uses
@@ -80,6 +91,8 @@ class FakeLinkedin:
         try:
             if path == SLOW_PATH:
                 sleep(SLOW_DELAY)
+            if path == pages.LOCATIONS_PATH:
+                sleep(self.picker_delay)
             handler.send_response(status)
             if path == SIGN_OUT_PATH:
                 handler.send_header(
@@ -96,6 +109,15 @@ class FakeLinkedin:
         except OSError:
             # The browser left the page before the end of it
             pass
+
+    def _search(self, geo_id: str | None) -> tuple[str, ...]:
+        self._search_loads += 1
+        ignored_clicks = self.picker_ignored_clicks
+        if self._search_loads <= self.picker_fail_loads:
+            ignored_clicks = 1000
+        corrupt_clear = self.picker_corrupt_clear_once
+        self.picker_corrupt_clear_once = False
+        return pages.search(geo_id, ignored_clicks, corrupt_clear)
 
     def _page(self, url: str, cookie: str) -> tuple[int, tuple[str, ...]]:
         """The status and the parts of the page, which is streamed in one part after the other"""
@@ -115,8 +137,14 @@ class FakeLinkedin:
         if session is None or session.value != SESSION:
             return 200, (pages.SIGNED_OUT,)
 
-        if path == '/jobs/search-results/' and query.get('start') == ['0']:
-            return 200, pages.SEARCH
+        if path == '/jobs/search-results/':
+            return 200, self._search(query.get('geoId', [None])[0])
+
+        if path == pages.LOCATIONS_PATH:
+            if self.picker_throttled_once:
+                self.picker_throttled_once = False
+                return 429, ()
+            return 200, (pages.autocomplete(query.get('q', [''])[0]),)
 
         job_id = ''.join(filter(str.isdigit, path))
 
