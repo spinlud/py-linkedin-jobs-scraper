@@ -75,6 +75,12 @@ Notable releases of `linkedin-jobs-scraper` are recorded here, in the format of
   every remaining job and ending as if the search were done; the next query opens a new browser.
 - Location suggestions that could never be read skip the location as unresolved, instead of
   being remembered for the rest of the process as a name LinkedIn does not know.
+- A location name is no longer skipped as "The location textbox never appeared" after one lost
+  click, nor as "matches no LinkedIn location" when the picker's textbox kept part of the
+  account's location or its suggestions were throttled. The picker gets a second click, the
+  textbox is read back and typed into once more, a refused suggestions request slows the run, and
+  a picker that fails gets its page reloaded once. A name with no match is asked again on its
+  next search instead of being remembered as unknown.
 - Ctrl-C while the headless User-Agent is probed reaches the caller even when the probe's browser
   then fails to close, and Ctrl-C in a callback no longer asks the page for one more reading.
 - `apply_link` is no longer empty for an external job whose apply control is a button rather than
