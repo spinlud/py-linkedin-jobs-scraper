@@ -17,7 +17,7 @@ from ..utils.constants import FEED_URL, HOME_URL, JOBS_SEARCH_RESULTS_URL, JOBS_
 from ..utils.job_record import (
     JobDetails,
     RawJobDetails,
-    _decode_safety_redirect,
+    decode_safety_redirect,
     parse_job_details,
     parse_job_record,
     parse_navigation_apply_link,
@@ -1529,14 +1529,15 @@ class AuthenticatedStrategy:
             debug(tag, 'Failed to close chat panel')
 
     @staticmethod
-    async def _is_dialog_open(page: Page) -> bool:
+    async def _is_dialog_open(page: Page, timeout: float) -> bool:
         """
         Whether a modal is open on the page
         :param page: Page
+        :param timeout: float seconds the page has to answer
         :return: bool
         """
 
-        return await run_script(page, DIALOG_OPEN_SCRIPT, DIALOG_SELECTOR) is True
+        return await run_script(page, DIALOG_OPEN_SCRIPT, DIALOG_SELECTOR, timeout) is True
 
     @staticmethod
     async def _dismiss_dialog(tag: str, page: Page) -> None:
@@ -1553,7 +1554,7 @@ class AuthenticatedStrategy:
 
         try:
             deadline = Deadline(DIALOG_TIMEOUT)
-            while not await AuthenticatedStrategy._is_dialog_open(page):
+            while not await AuthenticatedStrategy._is_dialog_open(page, deadline.script_timeout()):
                 if deadline.is_past():
                     return
                 await asyncio.sleep(POLL_INTERVAL)
@@ -1562,7 +1563,7 @@ class AuthenticatedStrategy:
             await page.keyboard.press('Escape')
 
             deadline = Deadline(DIALOG_TIMEOUT)
-            while await AuthenticatedStrategy._is_dialog_open(page):
+            while await AuthenticatedStrategy._is_dialog_open(page, deadline.script_timeout()):
                 if deadline.is_past():
                     warn(tag, 'Failed to dismiss the modal of the apply button: Timeout')
                     return
@@ -1617,7 +1618,8 @@ class AuthenticatedStrategy:
         debug(tag, 'Try extracting apply link')
         answers_read = 0
 
-        while not deadline.is_past():
+        # What arrived while the click took up the deadline is still looked at once
+        while True:
             while answers_read < len(navigations):
                 response = navigations[answers_read]
                 answers_read += 1
@@ -1628,17 +1630,17 @@ class AuthenticatedStrategy:
                     continue
                 apply_link = parse_navigation_apply_link(body)
                 if apply_link:
-                    await AuthenticatedStrategy._close_tabs(tag, popups)
                     return {'success': True, 'apply_link': apply_link}
 
             for popup in popups:
                 # A tab can show about:blank, or the page it was opened from, before it goes
                 # where the button sends it
                 if popup.url not in ('', 'about:blank', source_url):
-                    apply_link = _decode_safety_redirect(popup.url) or popup.url
-                    await AuthenticatedStrategy._close_tabs(tag, popups)
+                    apply_link = decode_safety_redirect(popup.url) or popup.url
                     return {'success': True, 'apply_link': apply_link}
 
+            if deadline.is_past():
+                break
             await asyncio.sleep(POLL_INTERVAL)
 
         if popups:
@@ -1657,7 +1659,8 @@ class AuthenticatedStrategy:
         """
         Click the apply button and read the apply site it leads to
 
-        A button that is a link opens the site in a new tab, which is read and closed. A
+        A button that is a link opens the site in a new tab, which is read. Every tab the click
+        opens is closed. A
         server-action button asks LinkedIn where to go and opens a modal instead; the answer
         is read as it passes, and the modal dismissed, never confirmed.
 
@@ -1695,6 +1698,9 @@ class AuthenticatedStrategy:
                 warn(tag, 'Failed to extract apply link', e)
                 result = {'success': False, 'error': str(e)}
 
+            # Read or not, a tab the click opened is not left open
+            await AuthenticatedStrategy._close_tabs(tag, popups)
+
             if navigations:
                 await AuthenticatedStrategy._dismiss_dialog(tag, page)
 
@@ -1707,7 +1713,8 @@ class AuthenticatedStrategy:
     async def _resolve_apply_link(tag: str, page: Page, details: JobDetails) -> str:
         """
         The off-site application URL of an external job: the target of its apply anchor when
-        it has one, otherwise the tab its apply button opens. Easy Apply has none.
+        it has one, otherwise where its apply button leads, read from LinkedIn's answer to a
+        server-action button or from the tab the button opens. Easy Apply has none.
         :param tag: str
         :param page: Page
         :param details: JobDetails

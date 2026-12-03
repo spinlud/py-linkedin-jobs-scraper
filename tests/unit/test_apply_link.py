@@ -12,8 +12,10 @@ from linkedin_jobs_scraper.events import EventData, EventNotFound, Events
 from linkedin_jobs_scraper.linkedin_scraper import LinkedinScraper
 from linkedin_jobs_scraper.query import Query, QueryOptions
 from linkedin_jobs_scraper.strategies import authenticated_strategy
-from linkedin_jobs_scraper.utils.browser import Error
+from linkedin_jobs_scraper.utils import page_script
+from linkedin_jobs_scraper.utils.browser import Error, Page
 from linkedin_jobs_scraper.utils.job_record import parse_navigation_apply_link
+from linkedin_jobs_scraper.utils.page_script import SCRIPT_TIMEOUT
 
 from .test_interrupts import (
     APPLY_URL,
@@ -236,6 +238,16 @@ def test_the_first_new_tab_redirect_is_the_apply_site_whatever_the_key_order() -
     assert parse_navigation_apply_link(body) == 'https://a.example'
 
 
+class PressRecordingBrowser(ServerActionBrowser):
+    def __init__(self, calls: Calls | None = None) -> None:
+        super().__init__(calls)
+        self.pressed: list[str] = []
+
+    def press(self, key: str) -> None:
+        self.pressed.append(key)
+        super().press(key)
+
+
 def _extract(page: SignedInBrowser) -> object:
     strategy = authenticated_strategy.AuthenticatedStrategy
     return asyncio.run(strategy._extract_apply_link('[tag]', page))  # type: ignore[arg-type]  # a fake page
@@ -252,7 +264,7 @@ def test_a_server_action_button_delivers_the_apply_site_and_its_modal_is_dismiss
     assert page.listeners == {'popup': [], 'response': []}
 
 
-def test_an_answer_to_another_request_is_not_read(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_an_answer_to_another_request_is_not_read() -> None:
     class OtherAnswersBrowser(SignedInBrowser):
         has_apply_button = True
 
@@ -282,21 +294,22 @@ def test_the_navigation_answer_wins_over_a_tab_and_the_tab_is_closed() -> None:
 
 
 def test_a_navigation_answer_without_an_apply_site_leaves_the_tab_to_be_read() -> None:
-    class EmptyAnswerBrowser(SignedInBrowser):
-        has_apply_button = True
-
+    class EmptyAnswerBrowser(PressRecordingBrowser):
         async def open_later(self) -> None:
             await asyncio.sleep(1)
             self.tab = self.open_popup_on(APPLY_URL)
 
         def click_apply(self) -> None:
             self.respond(CountedResponse(self.calls, NAVIGATION_URL, '3:I["$1",[],"$2"]'))
+            self.dialog_open = True
             self.opening = asyncio.get_running_loop().create_task(self.open_later())
 
     page = EmptyAnswerBrowser()
 
     assert _extract(page) == {'success': True, 'apply_link': APPLY_URL}
     assert page.tab.closed
+    assert page.pressed == ['Escape']
+    assert not page.dialog_open
 
 
 def test_an_unreadable_navigation_answer_waits_for_the_next_one() -> None:
@@ -328,16 +341,6 @@ def test_a_tab_on_a_safety_redirect_gives_the_site_it_redirects_to() -> None:
             )
 
     assert _extract(RedirectTabBrowser()) == {'success': True, 'apply_link': APPLY_URL}
-
-
-class PressRecordingBrowser(ServerActionBrowser):
-    def __init__(self, calls: Calls | None = None) -> None:
-        super().__init__(calls)
-        self.pressed: list[str] = []
-
-    def press(self, key: str) -> None:
-        self.pressed.append(key)
-        super().press(key)
 
 
 def test_a_modal_that_mounts_after_the_answer_is_dismissed() -> None:
@@ -398,10 +401,56 @@ def test_a_navigation_answer_without_an_apply_site_is_reported_as_such() -> None
 def test_a_tab_that_stays_blank_is_a_timeout_and_no_modal_is_looked_for() -> None:
     class BlankTabBrowser(PressRecordingBrowser):
         def click_apply(self) -> None:
-            self.open_popup_on('about:blank')
+            self.tab = self.open_popup_on('about:blank')
             self.dialog_open = True
 
     page = BlankTabBrowser()
 
     assert _extract(page) == {'success': False, 'error': 'Timeout'}
     assert page.pressed == []
+    assert page.tab.closed
+
+
+def test_a_tab_opened_by_a_click_that_then_fails_is_closed() -> None:
+    class FailingClickBrowser(SignedInBrowser):
+        has_apply_button = True
+
+        def click_apply(self) -> None:
+            self.tab = self.open_popup_on('about:blank')
+            raise Error('Element is not attached to the DOM')
+
+    page = FailingClickBrowser()
+
+    assert _extract(page) == {'success': False, 'error': 'Element is not attached to the DOM'}
+    assert page.tab.closed
+
+
+def test_an_answer_that_arrives_while_the_click_takes_up_the_deadline_is_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clock = install_fake_clock(monkeypatch)
+
+    class SlowClickBrowser(ServerActionBrowser):
+        def click_apply(self) -> None:
+            clock.now += 10
+            super().click_apply()
+
+    assert _extract(SlowClickBrowser()) == {'success': True, 'apply_link': APPLY_URL}
+
+
+def test_the_modal_is_looked_for_within_its_own_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+    timeouts: list[float] = []
+    run_script = page_script.run_script
+
+    async def recording_run_script(
+        page: Page, script: str, arg: object = None, timeout: float = SCRIPT_TIMEOUT
+    ) -> object:
+        if script == authenticated_strategy.DIALOG_OPEN_SCRIPT:
+            timeouts.append(timeout)
+        return await run_script(page, script, arg, timeout)
+
+    monkeypatch.setattr(authenticated_strategy, 'run_script', recording_run_script)
+
+    assert _extract(ServerActionBrowser()) == {'success': True, 'apply_link': APPLY_URL}
+    assert timeouts
+    assert max(timeouts) <= authenticated_strategy.DIALOG_TIMEOUT

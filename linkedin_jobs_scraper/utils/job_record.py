@@ -266,7 +266,8 @@ def _is_pill(anchor: RawAnchor, job_id: str, title: str) -> bool:
     return points_at_job and bool(text) and text != title
 
 
-def _decode_safety_redirect(href: str) -> str:
+def decode_safety_redirect(href: str) -> str:
+    """The target of a LinkedIn /safety/go/ redirect, '' for any other url"""
     parts = urlsplit(href)
     if parts.path != _SAFETY_REDIRECT_PATH:
         return ''
@@ -274,7 +275,7 @@ def _decode_safety_redirect(href: str) -> str:
 
 
 def _new_tab_urls(node: object) -> Iterator[str]:
-    """The url of every NavigateToUrl in a tree that opens in a new tab, in document order"""
+    """The url of every node of a tree marked openInNewTab with a urlValue, in document order"""
     if isinstance(node, list):
         for item in node:
             yield from _new_tab_urls(item)
@@ -311,7 +312,7 @@ def parse_navigation_apply_link(body: str) -> str:
             # A module reference such as I["$1",[],"Screen"], or a line cut short
             continue
         for url in _new_tab_urls(tree):
-            target = _decode_safety_redirect(url)
+            target = decode_safety_redirect(url)
             if target:
                 return target
     return ''
@@ -320,7 +321,7 @@ def parse_navigation_apply_link(body: str) -> str:
 def _apply_link(anchors: list[RawAnchor]) -> str:
     for anchor in anchors:
         if anchor['label'] == _EXTERNAL_APPLY_LABEL:
-            target = _decode_safety_redirect(anchor['href'])
+            target = decode_safety_redirect(anchor['href'])
             if target:
                 return target
     return ''
