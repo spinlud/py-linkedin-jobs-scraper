@@ -3,54 +3,59 @@ import asyncio
 import pytest
 
 from linkedin_jobs_scraper.utils.location_picker import (
-    applied_location_name,
+    READ_CONTROL_TEXT_SCRIPT,
     is_worldwide,
     location_matches,
     read_applied_location,
 )
-from tests.unit.test_job_events import install_fake_clock
+from tests.unit.test_job_events import FakePage, install_fake_clock
 
 
-class LabelPage:
-    """A page whose location control answers each of `labels` in turn, the last one ever after."""
+class ControlPage(FakePage):
+    """A results page whose location control answers each of `texts` in turn, the last one ever after."""
 
-    def __init__(self, *labels: object) -> None:
-        self.labels = list(labels)
+    def __init__(self, *texts: object) -> None:
+        super().__init__()
+        self.texts = list(texts)
 
-    async def evaluate(self, _script: str, _arg: object = None) -> object:
-        return self.labels.pop(0) if len(self.labels) > 1 else self.labels[0]
+    def answer(self, script: str, arg: object) -> object:
+        if script == READ_CONTROL_TEXT_SCRIPT:
+            return self.texts.pop(0) if len(self.texts) > 1 else self.texts[0]
+        return super().answer(script, arg)
 
 
-@pytest.mark.parametrize('misread', [1, ['Location Italy']])
-def test_a_control_label_read_wrong_is_read_again(
+@pytest.mark.parametrize('misread', [1, ['Italy']])
+def test_a_control_text_read_wrong_is_read_again(
     monkeypatch: pytest.MonkeyPatch, misread: object
 ) -> None:
     install_fake_clock(monkeypatch)
-    page = LabelPage(misread, 'Location Italy')
+    page = ControlPage(misread, 'Italy')
 
     assert asyncio.run(read_applied_location(page)) == 'Italy'  # type: ignore[arg-type]  # a fake page
 
 
-def test_a_control_label_never_read_names_no_location(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_control_text_never_read_names_no_location(monkeypatch: pytest.MonkeyPatch) -> None:
     install_fake_clock(monkeypatch)
 
-    assert asyncio.run(read_applied_location(LabelPage(1))) == ''  # type: ignore[arg-type]  # a fake page
+    assert asyncio.run(read_applied_location(ControlPage(1))) == ''  # type: ignore[arg-type]  # a fake page
 
 
 @pytest.mark.parametrize(
-    'label, name',
+    'text, name',
     [
-        ('Location San Francisco Bay Area', 'San Francisco Bay Area'),
-        ('Location Italy', 'Italy'),
-        ('  Location Germany ', 'Germany'),
-        ('Location ', ''),
+        # The control's paragraph as captured live, whatever the interface's language
+        ('United States', 'United States'),
+        ('San Francisco Bay Area', 'San Francisco Bay Area'),
+        ('\n  Rome,\u00a0Latium,\tItaly \n', 'Rome, Latium, Italy'),
+        ('   ', ''),
         ('', ''),
         (None, ''),
-        ('Something else', ''),
     ],
 )
-def test_applied_location_name_strips_the_control_prefix(label: str | None, name: str) -> None:
-    assert applied_location_name(label) == name
+def test_the_applied_location_is_the_controls_text(text: str | None, name: str) -> None:
+    applied = asyncio.run(read_applied_location(ControlPage(text), timeout=0))  # type: ignore[arg-type]  # a fake page
+
+    assert applied == name
 
 
 @pytest.mark.parametrize(

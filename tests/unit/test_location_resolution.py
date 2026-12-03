@@ -43,6 +43,9 @@ class FakeStrategy:
         self.runs: list[str] = []
         self.expected_locations: list[str] = []
 
+    def start_run(self) -> None:
+        pass
+
     async def resolve_location(self, _page: object, _tag: str, name: str) -> PickedLocation | None:
         self.resolved.append(name)
         if self.failure:

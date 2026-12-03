@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
@@ -14,10 +15,12 @@ from linkedin_jobs_scraper.config import Config
 from linkedin_jobs_scraper.events import EventMetrics, Events
 from linkedin_jobs_scraper.exceptions import InvalidCookieException
 from linkedin_jobs_scraper.linkedin_scraper import LinkedinScraper
+from linkedin_jobs_scraper.login import _is_sign_in_page
 from linkedin_jobs_scraper.query import Query, QueryOptions
 from linkedin_jobs_scraper.utils.browser import Error
 from linkedin_jobs_scraper.utils.constants import FEED_URL
 from linkedin_jobs_scraper.utils.job_record import RawJobRecord
+from linkedin_jobs_scraper.utils.session import is_sign_in_path
 
 from .test_job_events import (
     JOB_IDS,
@@ -466,3 +469,51 @@ def test_a_throttled_feed_does_not_end_the_run_as_a_refused_session(run: Run) ->
     assert outcome.error is None
     assert outcome.invalid_sessions == 0
     assert browser.searches == 0
+
+
+@pytest.mark.parametrize(
+    'url',
+    [
+        'https://www.linkedin.com/login/',
+        'https://www.linkedin.com/login?session_redirect=%2Fjobs%2F',
+        'https://www.linkedin.com/uas/login?trk=guest',
+        'https://www.linkedin.com/checkpoint/lg/login-submit',
+        'https://www.linkedin.com/authwall?trk=bf',
+    ],
+)
+def test_a_sign_in_path_is_recognised(url: str) -> None:
+    assert is_sign_in_path(url)
+
+
+@pytest.mark.parametrize(
+    'url',
+    [
+        'https://www.linkedin.com/',
+        'https://www.linkedin.com/jobs/search-results/?keywords=login',
+        'https://www.linkedin.com/feed/?session_redirect=%2Flogin',
+        'https://www.linkedin.com/feed/?next=/authwall',
+        'https://www.linkedin.com/company/login-ltd/',
+    ],
+)
+def test_a_sign_in_path_in_the_query_string_or_deeper_is_not_one(url: str) -> None:
+    assert not is_sign_in_path(url)
+
+
+@pytest.mark.parametrize(
+    'url, is_sign_in',
+    [
+        ('https://www.linkedin.com/login/', True),
+        ('https://www.linkedin.com/feed/?session_redirect=%2Flogin', False),
+        ('https://www.linkedin.com/feed/?next=/checkpoint/lg/login', False),
+    ],
+)
+def test_login_judges_the_sign_in_page_by_the_path_of_its_url(url: str, is_sign_in: bool) -> None:
+    class NoFormPage(FakePage):
+        def answer(self, script: str, arg: object) -> object:
+            # A page showing no sign in form
+            return False
+
+    page = NoFormPage()
+    page.url = url
+
+    assert asyncio.run(_is_sign_in_page(page)) is is_sign_in  # type: ignore[arg-type]  # a fake page

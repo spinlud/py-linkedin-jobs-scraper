@@ -1,5 +1,9 @@
 from __future__ import annotations
 
+import logging
+
+import pytest
+
 from linkedin_jobs_scraper import LinkedinScraper
 from linkedin_jobs_scraper.events import EventData, EventNotFound, Events
 
@@ -51,3 +55,16 @@ def test_a_job_that_was_taken_down_is_not_found(linkedin: FakeLinkedin) -> None:
 
     assert events == [(Events.NOT_FOUND, EventNotFound(job_id='1'))]
     assert linkedin.requested == ['/', '/jobs/view/1/']
+
+
+@pytest.mark.parametrize('lang, warnings', [('en-US', 0), ('fr-FR', 1)])
+def test_a_single_job_warns_when_the_account_is_not_in_english(
+    linkedin: FakeLinkedin, caplog: pytest.LogCaptureFixture, lang: str, warnings: int
+) -> None:
+    linkedin.lang = lang
+    scraper = LinkedinScraper(slow_mo=0.2)
+
+    with caplog.at_level(logging.WARNING):
+        scraper.scrape_job('4438239210')
+
+    assert sum('not English' in message for message in caplog.messages) == warnings

@@ -60,6 +60,7 @@ from ..utils.session import (
     get_session_cookie,
     is_linkedin_url,
     is_on_linkedin,
+    is_sign_in_path,
     read_cookie,
     set_remember_me_cookies,
     set_session_cookie,
@@ -173,11 +174,40 @@ class Selectors:
     result_cards = '[componentkey="SearchResultsMainContent"] div[role="button"]'
     applyBtn = '[aria-label="Apply on company website"]'
     globalAlertDismissBtn = 'button.artdeco-global-alert__dismiss'
-    appShell = '[data-testid="primary-nav"]'
-    signInForm = 'form.login__form, input#username, input#password, form[action*="login-submit"]'
-    guestMarkers = (
-        '.authwall, #artdeco-global-alert-container .artdeco-global-alert--eu-cookie-consent, '
-        '.guest-homepage, form.login__form, .base-serp-page'
+    # The signed in navigation: its test id, its component, or a link it alone holds
+    appShell = ', '.join(
+        [
+            '[data-testid="primary-nav"]',
+            '[componentkey="primaryNavLinksComponentRef"]',
+            *(
+                f'nav a[href^="{origin}/{path}"]'
+                for path in ('mynetwork', 'messaging', 'notifications')
+                for origin in ('', HOME_URL)
+            ),
+        ]
+    )
+    # The sign in screen on both of LinkedIn's stacks: the server-driven one, without a form
+    # and with generated input ids, and the legacy one
+    signInForm = ', '.join(
+        [
+            '[data-sdui-screen$=".Login"]',
+            'form[action*="login-submit"]',
+            'input[type="password"]',
+            'input[autocomplete~="username"]',
+        ]
+    )
+    # What only a logged out page shows. The links are LinkedIn's own, root-relative or on its
+    # origin, so a link to another site's /login in a job's description never matches.
+    guestMarkers = ', '.join(
+        [
+            '[data-sdui-screen*="guestexperiences"]',
+            signInForm,
+            *(
+                f'a[href^="{origin}/{path}"]'
+                for path in ('login', 'signup')
+                for origin in ('', HOME_URL)
+            ),
+        ]
     )
 
 
@@ -218,21 +248,43 @@ READ_JOB_CARD_SCRIPT = r"""([selector, jobId]) => {
     };
 }"""
 
+# Whether a link goes to a company's page. The details hold no key for "About the company", so
+# its link is what tells that section apart, wherever LinkedIn's own markup puts it.
+IS_COMPANY_LINK = r"""
+    const isCompanyLink = a => {
+        try {
+            return new URL(a.href, location.href).pathname.startsWith('/company/');
+        } catch (e) {
+            // An href no URL can be made of goes nowhere
+            return false;
+        }
+    };
+"""
+
 # Finds a job's "About the job" section, or null while it is not on the page. The section has
 # no stable key of its own and its heading is in the account's language, so it is the first
-# posting box of the job's column outside the id-keyed components (which hold "About the
-# company"), up to its nearest container with a heading. The column is tied to the job by a link
-# to the job's own page, or on the single job page by that page being the one on screen.
-FIND_ABOUT_THE_JOB = r"""
+# posting box of the job's column, up to its nearest container with a heading, whose container
+# holds no company link outside the box: that one is the company's own bio, which on the single
+# job page can arrive before the posting. A link to a company inside the posting itself does not
+# count. The column is tied to the job by a link to the job's own page, or on the single job page
+# by that page being the one on screen.
+FIND_ABOUT_THE_JOB = (
+    IS_COMPANY_LINK
+    + r"""
+    // The nearest container of el inside column holding a heading, null when only column does
+    const findSectionWithHeading = (el, column) => {
+        let section = el.parentElement;
+        while (section && section !== column && !section.querySelector('h2')) {
+            section = section.parentElement;
+        }
+        return section && section !== column ? section : null;
+    };
+
     const findAboutTheJob = jobId => {
         const path = `/jobs/view/${jobId}/`;
         const onJobPage = location.pathname.startsWith(path);
 
         for (const box of document.querySelectorAll('[data-testid="expandable-text-box"]')) {
-            if (box.closest('[componentkey^="JobDetails"]')) {
-                continue;
-            }
-
             const column = box.closest('[data-testid="lazy-column"]') || document.body;
             const linked = Array.from(column.querySelectorAll('a[href]'))
                 .some(a => new URL(a.href, location.href).pathname.startsWith(path));
@@ -241,12 +293,16 @@ FIND_ABOUT_THE_JOB = r"""
                 continue;
             }
 
-            let section = box.parentElement;
-            while (section && section !== column && !section.querySelector('h2')) {
-                section = section.parentElement;
+            const section = findSectionWithHeading(box, column);
+
+            if (!section) {
+                continue;
             }
 
-            if (section && section !== column) {
+            const isCompanyBio = Array.from(section.querySelectorAll('a[href]'))
+                .some(a => !box.contains(a) && isCompanyLink(a));
+
+            if (!isCompanyBio) {
                 return {section, column};
             }
         }
@@ -254,11 +310,14 @@ FIND_ABOUT_THE_JOB = r"""
         return null;
     };
 """
+)
 
 # Collects the raw pieces of a job's detail components for `parse_job_details`, on the search
-# panel and on the single job page alike: the "About the job" section, the id-keyed "About the
-# company" component, and the top card, which is what precedes "About the job" in its column.
-# Returns null until "About the job" is there.
+# panel and on the single job page alike: the "About the job" section, the "About the company"
+# section, and the top card, which is what precedes "About the job" in its column. "About the
+# company" is the section, after "About the job", around the first company link outside a
+# posting box (a bio's own links are inside one): its nearest container with a heading that
+# does not hold "About the job" too. Returns null until "About the job" is there.
 READ_JOB_DETAILS_SCRIPT = (
     r"""(jobId) => {"""
     + FIND_ABOUT_THE_JOB
@@ -270,7 +329,20 @@ READ_JOB_DETAILS_SCRIPT = (
     }
 
     const {section: about, column} = found;
-    const company = document.querySelector(`[componentkey="JobDetails_AboutTheCompany_${jobId}"]`);
+
+    const findCompany = () => {
+        const link = Array.from(column.querySelectorAll('a[href]')).find(a =>
+            !about.contains(a)
+            && (about.compareDocumentPosition(a) & Node.DOCUMENT_POSITION_FOLLOWING)
+            && !a.closest('[data-testid="expandable-text-box"]')
+            && isCompanyLink(a));
+
+        const section = link ? findSectionWithHeading(link, column) : null;
+
+        return section && !section.contains(about) ? section : null;
+    };
+
+    const company = findCompany();
     const above = selector => Array.from(column.querySelectorAll(selector))
         .filter(e => about.compareDocumentPosition(e) & Node.DOCUMENT_POSITION_PRECEDING);
     const img = above('img')[0];
@@ -301,7 +373,8 @@ READ_JOB_DETAILS_SCRIPT = (
 
 # The single job page's own answer for an id that does not exist or a posting that was taken
 # down: "Unable to load the page / Job id provided may not be valid or the job posting has been
-# removed." The page has no id-keyed component in that state, so the text is the only marker.
+# removed." The page has no "About the job" section in that state, so the text is the only
+# marker.
 JOB_NOT_FOUND_TEXT = 'Job id provided may not be valid or the job posting has been removed'
 
 # Returns 'details' once the job's detail components are on the page, 'not-found' when the
@@ -318,6 +391,20 @@ SINGLE_JOB_STATE_SCRIPT = (
     return main && (main.innerText || '').includes(notFoundText) ? 'not-found' : null;
 }"""
 )
+
+# The language a page is rendered in. Once signed in it is the account's own preference, which
+# Chrome's --lang does not override; the logged out home page follows the visitor's country.
+READ_PAGE_LANGUAGE_SCRIPT = "() => document.documentElement.lang || ''"
+
+
+def is_non_english(lang: str) -> bool:
+    """
+    Whether a page's language is a known one other than English
+    :param lang: str the html lang attribute, '' when the page names none
+    :return: bool
+    """
+    return lang != '' and not lang.lower().startswith('en')
+
 
 # What SINGLE_JOB_STATE_SCRIPT reports once the single job page has settled
 SingleJobState = Literal['details', 'not-found']
@@ -475,12 +562,54 @@ class Emit(Protocol):
 
 
 class AuthenticatedStrategy:
-    # Every query shares the one instance, so the state of a run stays in locals
-    __slots__ = ('emit', 'scraper')
+    # Every query shares the one instance, so the state of a query stays in locals. Only
+    # whether the interface language was checked spans the queries of a run.
+    __slots__ = ('emit', 'language_checked', 'scraper')
 
     def __init__(self, scraper: 'LinkedinScraper', emit: Emit) -> None:
         self.scraper: Final = scraper
         self.emit: Final = emit
+        self.language_checked = False
+
+    def start_run(self) -> None:
+        """
+        Begin a run of the scraper, whose first signed in page has its language checked
+        :return: None
+        """
+        self.language_checked = False
+
+    async def _check_language(self, page: Page, tag: str) -> None:
+        """
+        Warn, once a run, when a signed in page is not in English
+
+        The parsers read LinkedIn's English text, so another language leaves fields empty
+        without failing. Only a signed in page tells the account's language.
+
+        :param page: Page a signed in search results or single job page
+        :param tag: str
+        :return: None
+        """
+
+        if self.language_checked:
+            return
+
+        try:
+            lang = as_str(await run_script(page, READ_PAGE_LANGUAGE_SCRIPT), 'html lang')
+        except (PageAnswerError, *BROWSER_ERRORS) as e:
+            # The next signed in page is checked instead
+            debug(tag, 'Failed to read the language of the page', e)
+            return
+
+        self.language_checked = True
+
+        if is_non_english(lang):
+            warn(
+                tag,
+                f'LinkedIn shows this account in {lang!r}, not English, so fields read from '
+                'its text (dates, applicants, employees, Easy Apply, promoted) come back empty. '
+                'Set the language of the LinkedIn account to English in Settings & Privacy > '
+                'Account preferences > Language',
+            )
 
     @staticmethod
     async def _is_authenticated_session(page: Page) -> bool:
@@ -527,7 +656,9 @@ class AuthenticatedStrategy:
         Return True if the page rendered is the logged out one
 
         A cookie sitting in the jar does not mean LinkedIn honoured it, so the rendered
-        page is what tells authenticated from guest apart.
+        page is what tells authenticated from guest apart: no signed in navigation, and
+        either a logged out marker or a sign in path. Only the path counts, never a query
+        string that names a sign in path as where to go next.
 
         :param page: Page
         :return: bool
@@ -536,10 +667,11 @@ class AuthenticatedStrategy:
         try:
             is_guest = await run_script(
                 page,
-                """([appShell, guestMarkers]) =>
-                    !document.querySelector(appShell) && !!document.querySelector(guestMarkers)
+                """([appShell, guestMarkers, onSignInPath]) =>
+                    !document.querySelector(appShell) &&
+                    (onSignInPath || !!document.querySelector(guestMarkers))
                 """,
-                [Selectors.appShell, Selectors.guestMarkers],
+                [Selectors.appShell, Selectors.guestMarkers, is_sign_in_path(page.url)],
             )
         except BROWSER_ERRORS:
             return False
@@ -1438,13 +1570,13 @@ class AuthenticatedStrategy:
         page: Page, job_id: str, timeout: float = 5
     ) -> RawJobDetails | None:
         """
-        Wait for the job's id-keyed detail components and read their raw pieces, on the search
-        panel and on the single job page alike.
+        Wait for the job's detail components and read their raw pieces, on the search panel
+        and on the single job page alike.
 
-        The components stream in after their key appears: "About the job" first renders as an
-        empty placeholder, and "About the company" may follow later still. The details are
-        read once the description holds text and the company component has rendered; a job
-        whose company component never renders is read without it when the wait runs out.
+        The components stream in: "About the job" first renders as an empty placeholder, and
+        "About the company" may follow later still. The details are read once the description
+        holds text and the company section has rendered; a job whose company section never
+        renders is read without it when the wait runs out.
 
         :param page: Page
         :param job_id: str
@@ -1989,6 +2121,8 @@ class AuthenticatedStrategy:
                 'The search page holding the location picker never rendered'
             )
 
+        await self._check_language(page, tag)
+
         try:
             picked = await self._pick_location(page, tag, name)
         except (LocationPickerError, PageAnswerError, *BROWSER_ERRORS) as e:
@@ -2024,8 +2158,8 @@ class AuthenticatedStrategy:
         """
         Scrape a single job by its id
 
-        The job's own /jobs/view/<id>/ page renders the same id-keyed detail components as
-        the search panel, so that page is opened and its "About the job" component waited for.
+        The job's own /jobs/view/<id>/ page renders the same detail components as the search
+        panel, so that page is opened and its "About the job" section waited for.
 
         :param page: Page
         :param job_id: str
@@ -2063,6 +2197,8 @@ class AuthenticatedStrategy:
             warn(tag, f'The page did not load, nothing can be said about job {job_id}, skip')
             debug(tag, await AuthenticatedStrategy._describe_page(page))
             return
+
+        await self._check_language(page, tag)
 
         if states[-1] == 'not-found':
             warn(tag, f'Job {job_id} not found or no longer available')
@@ -2107,6 +2243,8 @@ class AuthenticatedStrategy:
 
         if not await self._open_results(page, tag, url, has_profile):
             return None
+
+        await self._check_language(page, tag)
 
         # LinkedIn can apply another location than the geoId asked for
         # The control is waited for only where a location is checked; otherwise it is reported

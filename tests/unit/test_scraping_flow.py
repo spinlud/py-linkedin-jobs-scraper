@@ -88,9 +88,9 @@ class LateControlPage(FakePage):
         self.reads = 0
 
     def answer(self, script: str, arg: object) -> object:
-        if script == location_picker.READ_CONTROL_LABEL_SCRIPT:
+        if script == location_picker.READ_CONTROL_TEXT_SCRIPT:
             self.reads += 1
-            return 'Location Italy' if self.reads > 2 else None
+            return 'Italy' if self.reads > 2 else None
         return super().answer(script, arg)
 
 
@@ -200,11 +200,11 @@ class NoLocationNamedPage(FakePage):
 
     def __init__(self) -> None:
         super().__init__()
-        self.label_reads = 0
+        self.text_reads = 0
 
     def answer(self, script: str, arg: object) -> object:
-        if script == location_picker.READ_CONTROL_LABEL_SCRIPT:
-            self.label_reads += 1
+        if script == location_picker.READ_CONTROL_TEXT_SCRIPT:
+            self.text_reads += 1
             return None
         return super().answer(script, arg)
 
@@ -225,4 +225,4 @@ def test_the_applied_location_is_not_waited_for_when_none_is_expected(
     applied = asyncio.run(strategy._open_at_location(page, '[tag]', 'url', False, ''))  # type: ignore[arg-type]  # a fake page
 
     assert applied == ''
-    assert page.label_reads == 1
+    assert page.text_reads == 1

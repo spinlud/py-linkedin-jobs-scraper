@@ -25,6 +25,11 @@ SLOW_PATH = '/slow/'
 SLOW_DELAY = 3
 # A page answering with li_at expired, as LinkedIn retires a session
 SIGN_OUT_PATH = '/signed-out/'
+# LinkedIn's sign in page, whoever asks for it
+SIGN_IN_PATH = '/login/'
+# A page showing nothing but its path, on a sign in path and on another one
+BARE_SIGN_IN_PATH = '/checkpoint/lg/login'
+BARE_PATH = '/bare/'
 
 
 class Request(NamedTuple):
@@ -53,6 +58,8 @@ class FakeLinkedin:
         # Whether the first Backspace in the picker's textbox deletes only its last character
         self.picker_corrupt_clear_once = False
         self._search_loads = 0
+        # The language of the signed in account, which its pages are rendered in
+        self.lang = 'en'
 
         class Handler(BaseHTTPRequestHandler):
             # Ends the connections Chrome opens ahead of need and never uses
@@ -113,7 +120,7 @@ class FakeLinkedin:
             for index, part in enumerate(parts):
                 if index:
                     sleep(0.7)
-                handler.wfile.write(part.encode())
+                handler.wfile.write(part.replace(pages.HEAD, pages.head(self.lang)).encode())
         except OSError:
             # The browser left the page before the end of it
             pass
@@ -155,30 +162,46 @@ class FakeLinkedin:
         self.picker_corrupt_clear_once = False
         return pages.search(geo_id, ignored_clicks, corrupt_clear)
 
+    def _search_page(self, query: dict[str, list[str]]) -> tuple[str, ...]:
+        if query.get('start') == ['0'] and query.get('keywords') == [pages.SERVER_ACTION_QUERY]:
+            return pages.SERVER_ACTION_SEARCH
+        if self.search is not None:
+            return self.search
+        return self._search(query.get('geoId', [None])[0])
+
+    def _job_details(self, job_id: str) -> tuple[int, tuple[str, ...]]:
+        if job_id in self.throttled_once:
+            self.throttled_once.remove(job_id)
+            return 429, ()
+        if self.details_changed:
+            return 200, (pages.CHANGED_DETAILS,)
+        return 200, (pages.job_details(job_id),)
+
     def _page(self, url: str, cookie: str) -> tuple[int, tuple[str, ...]]:
         """The status and the parts of the page, which is streamed in one part after the other"""
         path = urlsplit(url).path
         query = parse_qs(urlsplit(url).query)
 
+        session = SimpleCookie(cookie).get('li_at')
+        is_signed_in = session is not None and session.value == SESSION
+
         if path in ('/', SLOW_PATH):
-            return 200, (pages.HOME,)
+            return 200, (pages.HOME if is_signed_in else pages.GUEST_HOME,)
+
+        if path == SIGN_IN_PATH:
+            return 200, (pages.SIGN_IN,)
+
+        if path in (BARE_SIGN_IN_PATH, BARE_PATH):
+            return 200, (pages.HEAD,)
 
         if path == THROTTLED_PATH:
             return 429, ()
 
-        if path == SIGN_OUT_PATH:
-            return 200, (pages.SIGNED_OUT,)
-
-        session = SimpleCookie(cookie).get('li_at')
-        if session is None or session.value != SESSION:
+        if path == SIGN_OUT_PATH or not is_signed_in:
             return 200, (pages.SIGNED_OUT,)
 
         if path == '/jobs/search-results/':
-            if query.get('start') == ['0'] and query.get('keywords') == [pages.SERVER_ACTION_QUERY]:
-                return 200, pages.SERVER_ACTION_SEARCH
-            if self.search is not None:
-                return 200, self.search
-            return 200, self._search(query.get('geoId', [None])[0])
+            return 200, self._search_page(query)
 
         if path == pages.LOCATIONS_PATH:
             if self.picker_throttled_once:
@@ -192,11 +215,6 @@ class FakeLinkedin:
             return 200, (pages.single_job(job_id),)
 
         if path == f'{pages.DETAILS_PATH}{job_id}' and job_id in pages.JOBS:
-            if job_id in self.throttled_once:
-                self.throttled_once.remove(job_id)
-                return 429, ()
-            if self.details_changed:
-                return 200, (pages.CHANGED_DETAILS,)
-            return 200, (pages.job_details(job_id),)
+            return self._job_details(job_id)
 
         return 404, ()

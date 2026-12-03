@@ -11,13 +11,62 @@ from tests.unit.test_apply_link import CAPTURED_APPLY_SITE, CAPTURED_NAVIGATION
 from tests.unit.test_job_details import FRESH, REPOSTED, SAFETY_HREF, details
 from tests.unit.test_job_record import EASY_APPLY_PROMOTED, ORGANIC, VERIFIED_PROMOTED
 
-# Without an icon of its own a page makes Chrome ask for /favicon.ico
-HEAD = '<!doctype html><meta charset="utf-8"><link rel="icon" href="data:,">'
-NAVIGATION = '<nav data-testid="primary-nav">Jobs</nav>'
 
-HOME_TEXT = 'Welcome to your professional community'
-HOME = f'{HEAD}<p>{HOME_TEXT}</p>'
-SIGNED_OUT = f'{HEAD}<form class="login__form">Sign in</form>'
+def head(lang: str = 'en') -> str:
+    # Without an icon of its own a page makes Chrome ask for /favicon.ico
+    return (
+        f'<!doctype html><html lang="{lang}"><meta charset="utf-8"><link rel="icon" href="data:,">'
+    )
+
+
+HEAD = head()
+
+# The signed in navigation: a test id, a component key, and links only a member has
+NAVIGATION = (
+    '<header><div data-testid="primary-nav"><div componentkey="primaryNavLinksComponentRef">'
+    '<nav><ul><li><button aria-label="Home, 1 new notification">Home</button></li>'
+    '<li><a href="/mynetwork" aria-label="My Network, 0 new notifications">My Network</a></li>'
+    '<li><a href="/jobs/" aria-label="Jobs, 0 new notifications">Jobs</a></li>'
+    '<li><a href="/messaging/" aria-label="Messaging, 0 new notifications">Messaging</a></li>'
+    '<li><a href="/notifications/" aria-label="Notifications, 19 new notifications">'
+    'Notifications</a></li></ul></nav></div></div></header>'
+)
+
+HOME = f'{HEAD}{NAVIGATION}<main><p>Start a post</p></main>'
+
+# The logged out pages, captured on an Italian connection: the home page and the sign in page
+# are server-driven screens without a form or a stable class, the jobs search is the legacy one
+HOME_TEXT = 'Ti diamo il benvenuto nella tua community professionale'
+GUEST_HOME = (
+    f'{head("it")}<div data-sdui-screen="com.linkedin.sdui.flagshipnav.guestexperiences.GuestHome">'
+    '<nav><a href="/"></a><a href="/top-content">Contenuti principali</a>'
+    '<a href="https://www.linkedin.com/jobs/search">Lavoro</a>'
+    '<a href="https://www.linkedin.com/signup?trk=guest_homepage-basic_nav-header-join">'
+    'Iscriviti ora</a>'
+    '<a href="https://www.linkedin.com/login/it?trk=guest_homepage-basic_nav-header-signin">'
+    f'Accedi</a></nav><main id="workspace"><h1>{HOME_TEXT}</h1>'
+    '<button>Accedi con l\u2019email</button></main></div>'
+)
+SIGN_IN = (
+    f'{head("it")}<div data-sdui-screen="com.linkedin.sdui.flagshipnav.login.Login">'
+    '<main id="workspace"><div data-testid="lazy-column"><h1>Accedi</h1>'
+    '<a href="/signup/cold-join/?fromLogin=true">Iscriviti ora</a>'
+    '<input type="email" id="_R_e3ppriejj35656j6_" autocomplete="username webauthn">'
+    '<input type="password" id="_R_1lppriejj35656j6_" autocomplete="current-password">'
+    '<a href="/passwordReset/">Hai dimenticato la password?</a></div></main></div>'
+)
+SIGNED_OUT = (
+    f'{head("it")}<header><nav>'
+    '<a href="/?trk=public_jobs_nav-header-logo">LinkedIn</a>'
+    '<a href="https://www.linkedin.com/signup/cold-join?source=jobs_registration'
+    '&trk=public_jobs_nav-header-join">Iscriviti ora</a>'
+    '<a href="https://www.linkedin.com/login?fromSignIn=true'
+    '&trk=public_jobs_nav-header-signin">Accedi</a></nav></header>'
+    '<main id="main-content" role="main"><form role="search" action="/jobs/search">'
+    '<input name="keywords"></form><p>11.000+ offerte di lavoro</p>'
+    '<form data-id="sign-in-form" action="https://www.linkedin.com/uas/login-submit" '
+    'method="post" hidden><input type="hidden" name="loginCsrfParam"></form></main>'
+)
 
 JOBS: dict[str, RawJobDetails] = {
     '4438239210': {
@@ -100,7 +149,17 @@ def _cards(cards: list[RawJobRecord], key_prefix: str) -> str:
     return html
 
 
-def job_details(job_id: str) -> str:
+COMPANY_HREF = 'https://www.linkedin.com/company/lex-room/life/'
+COMPANY_BIO = 'Lexroom builds software for lawyers.'
+
+
+def _spans(texts: list[str]) -> str:
+    return ''.join(f'<p><span>{escape(text)}</span></p>' for text in texts)
+
+
+def job_details(job_id: str, company_bio: bool = False) -> str:
+    """The column of a job's details, with the company's bio as the single job page shows it.
+    Every component is keyed by an id unrelated to the job's."""
     job = JOBS[job_id]
     anchors = ''.join(
         f'<a href="{escape(anchor["href"])}" aria-label="{escape(anchor["label"])}">'
@@ -108,7 +167,13 @@ def job_details(job_id: str) -> str:
         for anchor in job['anchors']
     )
     posting = job['description_html'].replace('<h2 class="cfsjq5">About the job</h2>', '')
-    company = ''.join(f'<span>{escape(text)}</span>' for text in job['company_texts'])
+    # The company's name and followers are its link, the rest of its line follows
+    name, rest = job['company_texts'][:2], job['company_texts'][2:]
+    bio = (
+        f'<div data-testid="expandable-text-box"><p>{COMPANY_BIO}</p><button>… more</button></div>'
+        if company_bio
+        else ''
+    )
     return f"""
         <div data-testid="lazy-column">
             {_image(job['company_img'])}{_paragraphs(job['top_texts'])}{anchors}
@@ -117,8 +182,11 @@ def job_details(job_id: str) -> str:
                 <h2>About the job</h2>
                 <div data-testid="expandable-text-box">{posting}<button>… more</button></div>
             </div>
-            <div componentkey="JobDetails_AboutTheCompany_{job_id}">
-                <h2>About the company</h2><div><img src="data:,"><p>{company}</p></div>
+            <div componentkey="526f5016-752c-4d39-bf88-90ad609d1f0a">
+                <div><div><h2>About the company</h2></div><div>
+                    <div><a href="{COMPANY_HREF}"><img src="data:,">{_spans(name)}</a></div>
+                    <div>{_spans(rest)}</div>{bio}
+                </div></div>
             </div>
         </div>
     """
@@ -132,8 +200,9 @@ SERVER_ACTION_APPLY = f"""
         if (!button) {{
             return;
         }}
-        const jobId = document.querySelector('[componentkey^="JobDetails_AboutTheCompany_"]')
-            .getAttribute('componentkey').replace(/[^0-9]/g, '');
+        const link = document.querySelector('a[href*="/jobs/view/"]');
+        const match = link && link.getAttribute('href').match(/\\/jobs\\/view\\/(\\d+)/);
+        const jobId = match ? match[1] : '';
         const response = await fetch(
             '{NAVIGATION_PATH}?screenId=com.linkedin.sdui.flagshipnav.jobs.ShareYourProfileModal',
             {{method: 'POST', body: JSON.stringify({{jobId}})}},
@@ -148,13 +217,16 @@ SERVER_ACTION_APPLY = f"""
     }});
 """
 
-# The components of a job arrive empty. The posting fills in first, the company later.
+# The components of a job arrive empty and fill in one after the other: in the order of the
+# page, or the last one first, as the company's section can on the single job page
 STREAM_DETAILS = """
-    function streamDetails(root) {
-        root.querySelectorAll('[data-testid="lazy-column"] > [componentkey]').forEach((component, index) => {
+    function streamDetails(root, lastFirst) {
+        const components = root.querySelectorAll('[data-testid="lazy-column"] > [componentkey]');
+        components.forEach((component, index) => {
             const contents = [...component.childNodes];
+            const turn = lastFirst ? components.length - index : index + 1;
             component.replaceChildren();
-            setTimeout(() => component.append(...contents), 150 * (index + 1));
+            setTimeout(() => component.append(...contents), 150 * turn);
         });
     }
 """
@@ -167,9 +239,9 @@ def single_job(job_id: str) -> str:
             'valid or the job posting has been removed.</p></main>'
         )
     return (
-        f'{HEAD}{NAVIGATION}<main>{job_details(job_id)}</main>'
+        f'{HEAD}{NAVIGATION}<main>{job_details(job_id, company_bio=True)}</main>'
         f'<script>{STREAM_DETAILS}{SERVER_ACTION_APPLY} '
-        'streamDetails(document.querySelector("main"));</script>'
+        'streamDetails(document.querySelector("main"), true);</script>'
     )
 
 
@@ -183,7 +255,7 @@ OPEN_CARDS = f"""
         }}
         const panel = document.querySelector('main');
         panel.innerHTML = await response.text();
-        streamDetails(panel);
+        streamDetails(panel, false);
     }}
     document.addEventListener('click', event => {{
         const card = event.target.closest('[componentkey^="job-card-component-ref-"]');
@@ -240,19 +312,30 @@ def autocomplete(typed: str) -> str:
     )
 
 
+# The results count and the control naming the location applied. LinkedIn labels the control
+# "Location <name>" in English only, so it carries no label here.
 def _location_control(label: str, results: str = '99+ results') -> str:
     return f"""
-        <div componentkey="searchResultsHeaderComponent" id="searchResultsHeaderComponent">
-            <p>{escape(results)}</p>
-            <div role="button" tabindex="0" aria-label="Location {escape(label)}"
-                componentkey="6ab1d1d3-a41e-4e5c-890f-d288cc905e65" aria-expanded="false">
-                <div componentkey="6ab1d1d3-a41e-4e5c-890f-d288cc905e65">
-                    <svg id="location-dot-outline-small" aria-hidden="true" width="16" height="16"></svg>
-                    <p>{escape(label)}</p>
-                    <svg id="caret-down-fill-small" aria-hidden="true" width="16" height="16"></svg>
+        <header>
+            <div componentkey="searchResultsHeaderComponent" id="searchResultsHeaderComponent">
+                <div>
+                    <p>{escape(results)}</p>
+                    <div role="button" tabindex="0"
+                        componentkey="6ab1d1d3-a41e-4e5c-890f-d288cc905e65" aria-expanded="false">
+                        <div componentkey="6ab1d1d3-a41e-4e5c-890f-d288cc905e65">
+                            <svg id="location-dot-outline-small" aria-hidden="true" width="16" height="16"></svg>
+                            <p>{escape(label)}</p>
+                            <svg id="caret-down-fill-small" aria-hidden="true" width="16" height="16"></svg>
+                        </div>
+                    </div>
+                </div>
+                <div>
+                    <p role="button" aria-haspopup="dialog" aria-expanded="false">
+                        <a href="#">How promoted jobs are ranked</a>
+                    </p>
                 </div>
             </div>
-        </div>
+        </header>
         <div id="location-picker"></div>
     """
 
@@ -263,7 +346,9 @@ def _location_control(label: str, results: str = '99+ results') -> str:
 # page hydrates, and the first Backspace can delete only the last character, as a DOM selection
 # leaves a ProseMirror editor.
 LOCATION_PICKER = """
-    const control = document.querySelector('[aria-label^="Location "]');
+    const control = document.querySelector(
+        '[componentkey="searchResultsHeaderComponent"] div[role="button"]:not([aria-haspopup])'
+    );
     const host = document.getElementById('location-picker');
     let ignoredClicks = PICKER.ignoredClicks;
     let corruptClear = PICKER.corruptClear;
