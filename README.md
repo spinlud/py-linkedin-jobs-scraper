@@ -301,7 +301,7 @@ whole list of disabled features, storage partitioning and request interception s
 Eleven flags raise `ValueError`, however they are spelled (one dash or two, any case): five set
 another way, `--user-data-dir` (use `chrome_user_data_dir`), `--headless` (use `headless`),
 `--user-agent` (the package masks the headless one), `--proxy-server` (use `proxy`) and `--lang`
-(the selectors match English text); and six that would show the browser is automated or lock
+(Chrome is kept in English for its own and logged-out pages); and six that would show the browser is automated or lock
 the profile's cookies away, `--enable-automation`, `--disable-blink-features`,
 `--password-store`, `--remote-debugging-port`, `--remote-debugging-address` and
 `--remote-debugging-pipe`.
@@ -428,9 +428,9 @@ LinkedIn ignores a free-text location, so a location is sent as a `geoId`:
 - Any other string (`'Germany'`, `'San Francisco Bay Area'`) is typed into the location picker of
   LinkedIn's search page, and the `geoId` of LinkedIn's first suggestion is used. The match is
   logged at `INFO` (`Location 'Germany' resolved to 'Germany' (geoId 101282230)`), so check it
-  when a name is ambiguous. A resolved name is kept for the rest of the process; a name with no
-  suggestion is looked up again on its next search. A name LinkedIn has no suggestion for is reported with a warning and that location is skipped; the other locations of
-  the run still scrape.
+  when a name is ambiguous. A resolved name is kept for the rest of the process; a name LinkedIn
+  has no suggestion for is warned and skipped (the other locations of the run still scrape) and is
+  looked up again on its next search.
 
 LinkedIn remembers the last searched location per account, so a run leaves the account's current
 location at the last one it searched, and a later search without a location inherits it.

@@ -493,9 +493,11 @@ def test_a_sign_in_path_is_recognised(url: str) -> None:
         'https://www.linkedin.com/feed/?session_redirect=%2Flogin',
         'https://www.linkedin.com/feed/?next=/authwall',
         'https://www.linkedin.com/company/login-ltd/',
+        'https://example.com/login',
+        'https://example.com/authwall',
     ],
 )
-def test_a_sign_in_path_in_the_query_string_or_deeper_is_not_one(url: str) -> None:
+def test_a_sign_in_path_in_the_query_string_deeper_or_off_linkedin_is_not_one(url: str) -> None:
     assert not is_sign_in_path(url)
 
 
@@ -505,6 +507,7 @@ def test_a_sign_in_path_in_the_query_string_or_deeper_is_not_one(url: str) -> No
         ('https://www.linkedin.com/login/', True),
         ('https://www.linkedin.com/feed/?session_redirect=%2Flogin', False),
         ('https://www.linkedin.com/feed/?next=/checkpoint/lg/login', False),
+        ('https://example.com/login/', False),
     ],
 )
 def test_login_judges_the_sign_in_page_by_the_path_of_its_url(url: str, is_sign_in: bool) -> None:

@@ -82,7 +82,7 @@ REFUSED_CHROME_ARGS = {
     '--headless': 'use headless',
     '--user-agent': 'the package masks the User-Agent itself',
     '--proxy-server': 'use proxy',
-    '--lang': 'the selectors match English text',
+    '--lang': 'Chrome is kept in English for its own and logged-out pages',
     '--enable-automation': 'it shows the browser is automated',
     # Chrome keeps the last value, which would drop AutomationControlled from Patchright's list
     '--disable-blink-features': 'it would remove the one that hides navigator.webdriver',

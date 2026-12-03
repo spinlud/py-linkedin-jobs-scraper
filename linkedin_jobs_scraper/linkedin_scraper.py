@@ -85,7 +85,7 @@ class LinkedinScraper:
             Linux; --no-sandbox turns the sandbox off where it cannot start.
             --user-data-dir, --headless, --user-agent, --proxy-server and --lang raise ValueError: use
             chrome_user_data_dir, headless and proxy instead; the User-Agent is masked by the package and
-            the selectors match English text. So do --enable-automation, --disable-blink-features,
+            Chrome is kept in English for its own and logged-out pages. So do --enable-automation, --disable-blink-features,
             --password-store, --remote-debugging-port, --remote-debugging-address and
             --remote-debugging-pipe, which would show the browser is automated or lock the profile's
             cookies away. A flag is refused after one dash or two and in any case.

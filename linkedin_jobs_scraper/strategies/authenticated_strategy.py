@@ -1902,9 +1902,8 @@ class AuthenticatedStrategy:
         Click the apply button and read the apply site it leads to
 
         A button that is a link opens the site in a new tab, which is read. Every tab the click
-        opens is closed. A
-        server-action button asks LinkedIn where to go and opens a modal instead; the answer
-        is read as it passes, and the modal dismissed, never confirmed.
+        opens is closed. A server-action button asks LinkedIn where to go and opens a modal
+        instead; the answer is read as it passes, and the modal dismissed, never confirmed.
 
         :param tag: str
         :param page: Page the results or single job page, left on screen
@@ -2135,6 +2134,8 @@ class AuthenticatedStrategy:
                     'The search page holding the location picker never rendered again'
                 ) from e
 
+            await self._check_language(page, tag)
+
             try:
                 picked = await self._pick_location(page, tag, name)
             except (LocationPickerError, PageAnswerError, *BROWSER_ERRORS) as again:
@@ -2260,6 +2261,7 @@ class AuthenticatedStrategy:
             )
             if not await self._open_results(page, tag, url, has_profile):
                 return None
+            await self._check_language(page, tag)
             resolved_location = await read_applied_location(page)
             if not location_matches(expected_location, resolved_location):
                 warn(

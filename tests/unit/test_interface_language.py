@@ -169,3 +169,29 @@ def test_a_location_the_picker_cannot_resolve_still_warns(
 
     assert any('Could not resolve location' in message for message in caplog.messages)
     assert len(_warnings(caplog)) == 1
+
+
+def test_a_reloaded_picker_page_checks_the_language_after_a_missed_read(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    class UnreadableFirstPage(LocalizedPage):
+        def answer(self, script: str, arg: object) -> object:
+            answer = super().answer(script, arg)
+            if script == authenticated_strategy.READ_PAGE_LANGUAGE_SCRIPT and self.lang_reads == 1:
+                return None
+            return answer
+
+    async def failing_picker(_page: object, _name: str) -> None:
+        raise location_picker.LocationPickerError('The location control never appeared')
+
+    monkeypatch.setattr(authenticated_strategy, 'pick_location', failing_picker)
+    monkeypatch.setattr(authenticated_strategy, 'LOCATION_CACHE', location_picker.LocationCache())
+    page = UnreadableFirstPage('it')
+    scraper = _scraper(monkeypatch, page)
+    query = Query(query='engineer', options=QueryOptions(locations=['Nowhere Town'], limit=1))
+
+    with caplog.at_level(logging.WARNING):
+        scraper.run(query)
+
+    assert len(_warnings(caplog)) == 1
+    assert page.lang_reads == 2
