@@ -217,7 +217,14 @@ READ_JOB_CARD_SCRIPT = r"""([selector, jobId]) => {
 # Whether a link goes to a company's page. The details hold no key for "About the company", so
 # its link is what tells that section apart, wherever LinkedIn's own markup puts it.
 IS_COMPANY_LINK = r"""
-    const isCompanyLink = a => new URL(a.href, location.href).pathname.startsWith('/company/');
+    const isCompanyLink = a => {
+        try {
+            return new URL(a.href, location.href).pathname.startsWith('/company/');
+        } catch (e) {
+            // An href no URL can be made of goes nowhere
+            return false;
+        }
+    };
 """
 
 # Finds a job's "About the job" section, or null while it is not on the page. The section has
@@ -230,6 +237,15 @@ IS_COMPANY_LINK = r"""
 FIND_ABOUT_THE_JOB = (
     IS_COMPANY_LINK
     + r"""
+    // The nearest container of el inside column holding a heading, null when only column does
+    const findSectionWithHeading = (el, column) => {
+        let section = el.parentElement;
+        while (section && section !== column && !section.querySelector('h2')) {
+            section = section.parentElement;
+        }
+        return section && section !== column ? section : null;
+    };
+
     const findAboutTheJob = jobId => {
         const path = `/jobs/view/${jobId}/`;
         const onJobPage = location.pathname.startsWith(path);
@@ -243,12 +259,9 @@ FIND_ABOUT_THE_JOB = (
                 continue;
             }
 
-            let section = box.parentElement;
-            while (section && section !== column && !section.querySelector('h2')) {
-                section = section.parentElement;
-            }
+            const section = findSectionWithHeading(box, column);
 
-            if (!section || section === column) {
+            if (!section) {
                 continue;
             }
 
@@ -290,12 +303,9 @@ READ_JOB_DETAILS_SCRIPT = (
             && !a.closest('[data-testid="expandable-text-box"]')
             && isCompanyLink(a));
 
-        let section = link ? link.parentElement : null;
-        while (section && section !== column && !section.querySelector('h2')) {
-            section = section.parentElement;
-        }
+        const section = link ? findSectionWithHeading(link, column) : null;
 
-        return section && section !== column && !section.contains(about) ? section : null;
+        return section && !section.contains(about) ? section : null;
     };
 
     const company = findCompany();
@@ -1817,6 +1827,8 @@ class AuthenticatedStrategy:
                 'The search page holding the location picker never rendered'
             )
 
+        await self._check_language(page, tag)
+
         try:
             picked = await pick_location(page, name)
         except (LocationPickerError, *BROWSER_ERRORS) as e:
@@ -1921,6 +1933,8 @@ class AuthenticatedStrategy:
 
         if not await self._open_results(page, tag, url, has_profile):
             return None
+
+        await self._check_language(page, tag)
 
         # LinkedIn can apply another location than the geoId asked for
         # The control is waited for only where a location is checked; otherwise it is reported
@@ -2233,8 +2247,6 @@ class AuthenticatedStrategy:
         )
         if resolved_location is None:
             return
-
-        await self._check_language(page, tag)
 
         limit = query.options.limit
         assert limit is not None  # Query.merge_options gives it a value

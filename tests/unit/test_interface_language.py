@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from urllib.parse import urlsplit
 
 import pytest
 
 from linkedin_jobs_scraper.query import Query, QueryOptions
-from linkedin_jobs_scraper.strategies import authenticated_strategy
+from linkedin_jobs_scraper.strategies import AuthenticatedStrategy, authenticated_strategy
 from linkedin_jobs_scraper.strategies.authenticated_strategy import is_non_english
+from linkedin_jobs_scraper.utils import location_picker
 
 from .test_job_events import FakePage, _scraper
 
@@ -121,3 +123,49 @@ def test_a_language_that_cannot_be_read_is_read_on_the_next_page(
 )
 def test_non_english_is_a_named_language_other_than_english(lang: str, expected: bool) -> None:
     assert is_non_english(lang) is expected
+
+
+class MismatchedLocationPage(LocalizedPage):
+    """A results page applying another location than the one asked for."""
+
+    def answer(self, script: str, arg: object) -> object:
+        if script == location_picker.READ_CONTROL_TEXT_SCRIPT:
+            return 'Germany'
+        return super().answer(script, arg)
+
+
+def test_a_search_skipped_for_its_location_still_warns(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    page = MismatchedLocationPage('it')
+    scraper = _scraper(monkeypatch, page)
+    strategy = AuthenticatedStrategy(scraper, scraper._emit)
+
+    async def opened(*_args: object) -> bool:
+        return True
+
+    monkeypatch.setattr(AuthenticatedStrategy, '_open_results', opened)
+
+    with caplog.at_level(logging.WARNING):
+        applied = asyncio.run(strategy._open_at_location(page, '[tag]', 'url', False, 'Italy'))  # type: ignore[arg-type]  # a fake page
+
+    assert applied is None
+    assert len(_warnings(caplog)) == 1
+
+
+def test_a_location_the_picker_cannot_resolve_still_warns(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    async def failing_picker(_page: object, _name: str) -> None:
+        raise location_picker.LocationPickerError('The location control never appeared')
+
+    monkeypatch.setattr(authenticated_strategy, 'pick_location', failing_picker)
+    monkeypatch.setattr(authenticated_strategy, 'LOCATION_CACHE', location_picker.LocationCache())
+    scraper = _scraper(monkeypatch, LocalizedPage('it'))
+    query = Query(query='engineer', options=QueryOptions(locations=['Nowhere Town'], limit=1))
+
+    with caplog.at_level(logging.WARNING):
+        scraper.run(query)
+
+    assert any('Could not resolve location' in message for message in caplog.messages)
+    assert len(_warnings(caplog)) == 1

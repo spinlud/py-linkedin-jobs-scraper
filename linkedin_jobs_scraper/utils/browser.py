@@ -312,7 +312,8 @@ def launch_args(user_agent: str | None, headless: bool = True) -> list[str]:
     """
 
     args = [
-        # "Promoted", "Easy Apply" and the labels the selectors anchor on are matched in English
+        # English for Chrome's own pages and LinkedIn's logged out ones. A signed in page follows
+        # the account's language setting whatever this flag says.
         '--lang=en-GB',
         f'--window-size={WINDOW_WIDTH},{WINDOW_HEIGHT}',
     ]
