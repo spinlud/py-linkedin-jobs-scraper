@@ -29,6 +29,14 @@
 <p>Proxy-Seller gives you reliable proxy infrastructure for any workflow: private residential, mobile (4G/5G/LTE), ISP, and datacenter IPv4/IPv6 proxies, all with HTTP(S) and SOCKS5 support. Tap into 47M+ residential IPs across 220+ locations, target exactly the country, city, or ISP you need, and count on 99.7% uptime backed by 24/7 support. Get 15% off with promo code <code>LKDJOBS</code>.</p>
 </td>
 </tr>
+<tr>
+<td width="50%" valign="top">
+<h3><a href="https://byteful.com/?utm_source=github&utm_medium=github-sponsor&utm_campaign=linkedin_jobs_scraper_sponsorship">Byteful</a></h3>
+<a id="sponsor-link-byteful" href="https://byteful.com/?utm_source=github&utm_medium=github-sponsor&utm_campaign=linkedin_jobs_scraper_sponsorship" target="_blank"><img alt="Byteful" src="https://github.com/spinlud/py-linkedin-jobs-scraper/raw/master/media/Byteful.svg" width="300px"/></a>
+<p>Byteful supplies ethical residential, mobile, ISP, and datacenter proxies, plus scraping and AI automation tools. Use code <code>LINKEDINJOBS10</code>: 10% off residential proxies.</p>
+</td>
+<td width="50%" valign="top"></td>
+</tr>
 </table>
 
 ## Table of Contents
