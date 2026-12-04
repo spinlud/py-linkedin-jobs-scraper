@@ -3,6 +3,12 @@
 Notable releases of `linkedin-jobs-scraper` are recorded here, in the format of
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [10.0.2] - 2026-12-04
+
+### Changed
+
+- README: Byteful added to the sponsors.
+
 ## [10.0.1] - 2026-12-03
 
 ### Changed
