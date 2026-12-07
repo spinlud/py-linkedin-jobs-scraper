@@ -157,6 +157,7 @@ def test_jobs_with_a_query_error_exits_1(
     assert exit_code == 1
     assert captured.out == ''
     assert _error_lines(captured.err) == [f'❌ error: {NAVIGATION_FAILURE}']
+    assert captured.err.count('Traceback (most recent call last):') == 1
 
 
 def test_jobs_with_a_failed_job_keeps_the_others_and_exits_1(
@@ -173,6 +174,7 @@ def test_jobs_with_a_failed_job_keeps_the_others_and_exits_1(
     assert JOB_IDS[1] in captured.out
     assert JOB_IDS[0] not in captured.out
     assert _error_lines(captured.err) == ['❌ error: Execution context was destroyed']
+    assert captured.err.count('Traceback (most recent call last):') == 1
 
 
 def test_jobs_delivered_exits_0(

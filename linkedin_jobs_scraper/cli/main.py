@@ -140,6 +140,7 @@ def _dispatch(config: CliConfig, writer: Writer, feedback: Feedback, spinner: Sp
 
 
 def compute_exit_code(
+    *,
     raised_invalid_cookie: bool,
     invalid_session: bool,
     not_found: bool,
@@ -220,10 +221,10 @@ def _run(config: CliConfig) -> int:
         feedback.report_unloaded_job(config.url_or_id)
 
     return compute_exit_code(
-        raised_invalid_cookie,
-        feedback.invalid_session,
-        feedback.not_found,
-        raised_other,
-        feedback.had_error,
-        unloaded_job,
+        raised_invalid_cookie=raised_invalid_cookie,
+        invalid_session=feedback.invalid_session,
+        not_found=feedback.not_found,
+        raised_other=raised_other,
+        had_error=feedback.had_error,
+        unloaded_job=unloaded_job,
     )

@@ -218,9 +218,12 @@ class Feedback:
             return lines[-1]
         return lines[0]
 
+    def _print_error(self, message: str) -> None:
+        self._println('❌ ' + self._color.red(f'error: {message}'))
+
     def on_error(self, message: str) -> None:
         self.had_error = True
-        self._println('❌ ' + self._color.red(f'error: {self._headline(message)}'))
+        self._print_error(self._headline(message))
 
     # ruff: ignore[ARG002] a callback of this event takes its value
     def on_data(self, data: EventData) -> None:
@@ -246,11 +249,11 @@ class Feedback:
             InvalidCookieException message; empty or None prints the generic line
         """
         message = reason or 'session invalid or refused'
-        self._println('❌ ' + self._color.red(f'error: {message}'))
+        self._print_error(message)
 
     def report_unloaded_job(self, url_or_id: str) -> None:
         """Print the line for a single job that was neither delivered nor ruled out."""
-        self._println('❌ ' + self._color.red(f'error: could not load job {url_or_id}'))
+        self._print_error(f'could not load job {url_or_id}')
 
     def on_end(self) -> None:
         self._spinner.stop()

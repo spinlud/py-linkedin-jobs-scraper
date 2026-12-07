@@ -2431,7 +2431,7 @@ class AuthenticatedStrategy:
             outcome = await AuthenticatedStrategy._failed_outcome(page)
 
             try:
-                error(tag, e, traceback.format_exc())
+                error(tag, e)
                 await self.emit(Events.ERROR, str(e) + '\n' + traceback.format_exc())
             finally:
                 info(tag, 'Failed to process')
