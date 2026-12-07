@@ -3,6 +3,29 @@
 Notable releases of `linkedin-jobs-scraper` are recorded here, in the format of
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Changed
+
+- An external job with no apply button (such as a closed posting) logs it at `DEBUG`; its
+  `apply_link` stays `''`. The README lists every case where `apply_link` is `''`.
+- README: documents `EventData.job_index` as a position within its result page, and that
+  LinkedIn applies the workplace filter loosely.
+
+### Fixed
+
+- CLI: `lijs job` and `lijs jobs` exit `1` when a scrape emits an `ERROR` event, even when other
+  jobs were written, and `lijs job` exits `1` with `❌ error: could not load job <job-id>` when
+  the job was neither delivered nor found missing. Exit codes `2` and `3` still take precedence.
+- CLI: the `❌ error:` line shows only the first line of the error; the traceback is printed once,
+  by the library logger.
+- CLI: prints `1 result` rather than `1 results`.
+- Pagination: a search whose total LinkedIn reports exactly (not as `99+`) stops once its pages
+  cover that total, instead of opening an empty next page, waiting for it and logging
+  `Pagination failed, retrying`.
+- README: the Programmatic example gives its first query search keywords and registers its
+  `on_metrics` callback, and the CLI `jobs` example uses a real location instead of `"Remote"`.
+
 ## [10.0.2] - 2026-12-04
 
 ### Changed

@@ -4,6 +4,7 @@ navigation request a server-action button makes. Also what a single job scrape r
 from __future__ import annotations
 
 import asyncio
+import logging
 
 import pytest
 
@@ -381,6 +382,21 @@ def test_a_job_without_an_apply_button_is_not_clicked_or_waited_on(
 
     assert _extract(page) == {'success': False, 'error': 'No apply button'}
     assert clock.now == 0
+
+
+def test_an_external_job_without_an_apply_button_has_no_link_and_logs_only_at_debug(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    with caplog.at_level(logging.DEBUG, logger=Config.LOGGER_NAMESPACE):
+        assert _apply_links(monkeypatch, SignedInBrowser) == ['', '']
+
+    # The fake page warns about pacing; only the apply link is judged here
+    assert not [
+        r for r in caplog.records if r.levelno >= logging.WARNING and 'apply' in r.message.lower()
+    ]
+    assert [
+        r for r in caplog.records if r.levelno == logging.DEBUG and 'No apply button' in r.message
+    ]
 
 
 def test_a_navigation_answer_without_an_apply_site_is_reported_as_such() -> None:

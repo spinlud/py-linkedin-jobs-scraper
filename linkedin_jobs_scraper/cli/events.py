@@ -10,7 +10,7 @@ from __future__ import annotations
 import sys
 from typing import TYPE_CHECKING, TextIO
 
-from ..events import EventBegin, EventMetrics, EventNotFound, Events, EventSession
+from ..events import EventBegin, EventData, EventMetrics, EventNotFound, Events, EventSession
 from ..utils.browser import parse_proxy
 from .color import Colorizer, color_enabled
 from .mapping import describe_locations
@@ -32,7 +32,8 @@ class Feedback:
     """Renders scraper lifecycle events onto a diagnostics stream and records outcomes.
 
     Informational events (BEGIN, METRICS progress, END summary, SESSION_REFRESHED) obey
-    --quiet; ERROR, NOT_FOUND and the session failure line always print. INVALID_SESSION
+    --quiet; ERROR, NOT_FOUND, the session failure line and the unloaded job line always
+    print. DATA prints nothing here: the writer owns it, and it is only recorded. INVALID_SESSION
     only records the outcome: main() prints the single session failure line through
     report_invalid_session once it knows the reason. Per-job METRICS drive the animated
     spinner's label; every standalone line is printed with the spinner cleared.
@@ -49,6 +50,8 @@ class Feedback:
         self._current_location: str | None = None
         self.invalid_session = False
         self.not_found = False
+        self.had_error = False
+        self.delivered = False
 
     @staticmethod
     def _format_metrics(metrics: EventMetrics) -> str:
@@ -191,7 +194,8 @@ class Feedback:
         if begin.total is None:
             count = 'results: unknown total'
         else:
-            count = f'{begin.total}{"+" if begin.total_capped else ""} results'
+            noun = 'result' if begin.total == 1 and not begin.total_capped else 'results'
+            count = f'{begin.total}{"+" if begin.total_capped else ""} {noun}'
         self._println('📍 ' + self._color.cyan(self._color.bold(location)) + '   ' + count)
         self._spinner.set_label('searching…')
 
@@ -201,8 +205,29 @@ class Feedback:
             return
         self._spinner.set_label(self._format_metrics(metrics))
 
-    def on_error(self, message: str) -> None:
+    @staticmethod
+    def _headline(message: str) -> str:
+        """The first non-empty line of an ERROR message, whose traceback the library logs.
+
+        An exception without a message leaves only its traceback, whose last line names it.
+        """
+        lines = [line.strip() for line in message.splitlines() if line.strip()]
+        if not lines:
+            return message
+        if lines[0] == 'Traceback (most recent call last):':
+            return lines[-1]
+        return lines[0]
+
+    def _print_error(self, message: str) -> None:
         self._println('❌ ' + self._color.red(f'error: {message}'))
+
+    def on_error(self, message: str) -> None:
+        self.had_error = True
+        self._print_error(self._headline(message))
+
+    # ruff: ignore[ARG002] a callback of this event takes its value
+    def on_data(self, data: EventData) -> None:
+        self.delivered = True
 
     # ruff: ignore[ARG002] a callback of this event takes its value
     def on_session_refreshed(self, session: EventSession) -> None:
@@ -224,7 +249,11 @@ class Feedback:
             InvalidCookieException message; empty or None prints the generic line
         """
         message = reason or 'session invalid or refused'
-        self._println('❌ ' + self._color.red(f'error: {message}'))
+        self._print_error(message)
+
+    def report_unloaded_job(self, job_id: str) -> None:
+        """Print the line for a single job that was neither delivered nor ruled out."""
+        self._print_error(f'could not load job {job_id}')
 
     def on_end(self) -> None:
         self._spinner.stop()
@@ -285,8 +314,9 @@ def create_feedback(config: CliConfig, spinner: Spinner) -> Feedback:
 
 
 def register_events(scraper: LinkedinScraper, writer: Writer, feedback: Feedback) -> None:
-    """Route DATA to the output writer and every lifecycle event to the feedback object."""
+    """Route DATA to the output writer and every event to the feedback object."""
     scraper.on(Events.DATA, writer.write)
+    scraper.on(Events.DATA, feedback.on_data)
     scraper.on(Events.BEGIN, feedback.on_begin)
     scraper.on(Events.METRICS, feedback.on_metrics)
     scraper.on(Events.ERROR, feedback.on_error)

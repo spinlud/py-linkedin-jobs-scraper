@@ -17,7 +17,13 @@ from linkedin_jobs_scraper.cli.color import Colorizer, color_enabled
 from linkedin_jobs_scraper.cli.events import ACCOUNT_LOCATION_LABEL, Feedback
 from linkedin_jobs_scraper.cli.main import compute_exit_code
 from linkedin_jobs_scraper.cli.spinner import Spinner
-from linkedin_jobs_scraper.events import EventBegin, EventMetrics, EventNotFound, EventSession
+from linkedin_jobs_scraper.events import (
+    EventBegin,
+    EventData,
+    EventMetrics,
+    EventNotFound,
+    EventSession,
+)
 from linkedin_jobs_scraper.exceptions import InvalidCookieException
 
 main_module = importlib.import_module('linkedin_jobs_scraper.cli.main')
@@ -109,6 +115,24 @@ def test_begin_prints_location_and_count() -> None:
     feedback.on_begin(EventBegin(total=200, location='London'))
 
     assert '📍 London   200 results' in stream.getvalue()
+
+
+@pytest.mark.parametrize(
+    ('total', 'capped', 'count'),
+    [
+        (1, False, '1 result'),
+        (0, False, '0 results'),
+        (2, False, '2 results'),
+        (1, True, '1+ results'),
+    ],
+)
+def test_begin_counts_one_exact_result_in_the_singular(
+    total: int, capped: bool, count: str
+) -> None:
+    feedback, stream = _feedback(quiet=False)
+    feedback.on_begin(EventBegin(total=total, total_capped=capped, location='London'))
+
+    assert stream.getvalue().splitlines()[-1] == f'📍 London   {count}'
 
 
 def test_begin_prints_capped_total_with_plus() -> None:
@@ -356,13 +380,94 @@ def test_announce_with_color_wraps_query_and_labels() -> None:
 # --- exit-code precedence -------------------------------------------------
 
 
-def test_exit_code_precedence() -> None:
-    assert compute_exit_code(False, True, False, False) == 2  # INVALID_SESSION
-    assert compute_exit_code(True, False, False, False) == 2  # InvalidCookieException
-    assert compute_exit_code(False, False, True, False) == 3  # NOT_FOUND
-    assert compute_exit_code(False, False, False, True) == 1  # generic Exception
-    assert compute_exit_code(False, False, False, False) == 0  # clean
-    assert compute_exit_code(False, True, True, False) == 2  # INVALID_SESSION beats NOT_FOUND
+@pytest.mark.parametrize(
+    ('outcomes', 'expected'),
+    [
+        ({}, 0),
+        ({'raised_other': True}, 1),
+        ({'had_error': True}, 1),
+        ({'unloaded_job': True}, 1),
+        ({'not_found': True}, 3),
+        ({'not_found': True, 'had_error': True}, 3),
+        ({'not_found': True, 'raised_other': True}, 3),
+        ({'invalid_session': True}, 2),
+        ({'raised_invalid_cookie': True}, 2),
+        ({'invalid_session': True, 'not_found': True}, 2),
+        ({'invalid_session': True, 'had_error': True}, 2),
+        ({'raised_invalid_cookie': True, 'unloaded_job': True}, 2),
+    ],
+)
+def test_exit_code_precedence(outcomes: dict[str, bool], expected: int) -> None:
+    flags = {
+        'raised_invalid_cookie': False,
+        'invalid_session': False,
+        'not_found': False,
+        'raised_other': False,
+        'had_error': False,
+        'unloaded_job': False,
+    }
+    assert compute_exit_code(**{**flags, **outcomes}) == expected
+
+
+# --- error and data tracking ----------------------------------------------
+
+
+def test_no_error_and_no_data_are_recorded_before_any_event() -> None:
+    feedback, _stream = _feedback(quiet=True)
+
+    assert (feedback.had_error, feedback.delivered) == (False, False)
+
+
+def test_error_records_the_outcome() -> None:
+    feedback, _stream = _feedback(quiet=True)
+    feedback.on_error('boom')
+
+    assert feedback.had_error is True
+
+
+def test_data_records_delivery_without_printing() -> None:
+    feedback, stream = _feedback(quiet=False)
+    feedback.on_data(EventData(job_id='4438239210'))
+
+    assert feedback.delivered is True
+    assert stream.getvalue() == ''
+
+
+TRACEBACK = (
+    'Traceback (most recent call last):\n'
+    '  File "linkedin_scraper.py", line 1, in _run\n'
+    '    await page.goto(url)\n'
+)
+
+
+@pytest.mark.parametrize(
+    ('message', 'headline'),
+    [
+        ('boom', 'boom'),
+        (
+            'net::ERR_PROXY_CONNECTION_FAILED at https://www.linkedin.com/feed/\n'
+            + TRACEBACK
+            + 'patchright._impl._errors.Error: net::ERR_PROXY_CONNECTION_FAILED\n',
+            'net::ERR_PROXY_CONNECTION_FAILED at https://www.linkedin.com/feed/',
+        ),
+        ('\n\n  first  \nsecond\n', 'first'),
+        # An exception without a message: the library sends only its traceback
+        ('\n' + TRACEBACK + 'TimeoutError\n', 'TimeoutError'),
+    ],
+)
+def test_error_prints_only_the_headline(message: str, headline: str) -> None:
+    feedback, stream = _feedback(quiet=False)
+    feedback.on_error(message)
+
+    assert stream.getvalue() == f'❌ error: {headline}\n'
+
+
+@pytest.mark.parametrize('quiet', [False, True])
+def test_unloaded_job_line_prints_even_when_quiet(quiet: bool) -> None:
+    feedback, stream = _feedback(quiet=quiet)
+    feedback.report_unloaded_job('4438239210')
+
+    assert stream.getvalue() == '❌ error: could not load job 4438239210\n'
 
 
 # --- colour gating --------------------------------------------------------

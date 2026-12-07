@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from collections import Counter
 from collections.abc import Sequence
 from typing import TypeAlias
@@ -41,6 +42,9 @@ class ResultsBrowser(FakePage):
         self.cards_gone: set[str] = set()
         self.without_details: set[str] = set()
         self.guest_openings: set[int] = set()
+        # What the header over the results reads, when it is not the default
+        self.total_text: str | None = None
+        self.promoted: set[str] = set()
 
     def navigate(self, url: str) -> None:
         super().navigate(url)
@@ -58,6 +62,8 @@ class ResultsBrowser(FakePage):
         if script == authenticated_strategy.GET_JOB_IDS_SCRIPT:
             return list(self._job_ids)
         if script == authenticated_strategy.RESULTS_TOTAL_TEXT_SCRIPT:
+            if self.total_text is not None:
+                return self.total_text
             return '0 results' if self.pages == ([],) else ''
         if script == READ_CONTROL_TEXT_SCRIPT:
             return next(self.labels, 'Italy')
@@ -65,6 +71,13 @@ class ResultsBrowser(FakePage):
             assert isinstance(arg, list)
             if arg[1] in self.cards_gone:
                 return None
+            if arg[1] in self.promoted:
+                return {
+                    'job_id': arg[1],
+                    'card_texts': ['Engineer', 'Lexroom', 'Milan (Hybrid)', 'Promoted'],
+                    'card_labels': [],
+                    'card_img': '',
+                }
         if script == authenticated_strategy.READ_JOB_DETAILS_SCRIPT and arg in self.without_details:
             return None
         if '!document.querySelector(appShell) &&' in script:
@@ -80,7 +93,12 @@ class ResultsBrowser(FakePage):
 
 
 def _search(
-    monkeypatch: pytest.MonkeyPatch, browser: ResultsBrowser, limit: int, location: str = '1'
+    monkeypatch: pytest.MonkeyPatch,
+    browser: ResultsBrowser,
+    limit: int,
+    location: str = '1',
+    page_offset: int = 0,
+    skip_promoted_jobs: bool = False,
 ) -> list[Event]:
     """The events of a search, in order: the id of each job, and the counts of the metrics as
     (processed, failed, missed)."""
@@ -102,7 +120,12 @@ def _search(
     scraper.on(Events.METRICS, on_metrics)
     scraper.on(Events.INVALID_SESSION, lambda: events.append(('invalid session', None)))
     scraper.on(Events.END, lambda: events.append(('end', None)))
-    options = QueryOptions(locations=[location], limit=limit)
+    options = QueryOptions(
+        locations=[location],
+        limit=limit,
+        page_offset=page_offset,
+        skip_promoted_jobs=skip_promoted_jobs,
+    )
     scraper.run(Query(query='engineer', options=options))
     return events
 
@@ -177,6 +200,108 @@ def test_an_unlimited_search_asks_for_no_page_past_a_thousand_results(
 
     assert len(_data(_search(monkeypatch, browser, limit=0))) == 40
     assert browser.opened == list(range(0, 1000, 25))
+
+
+def _pagination_logs(caplog: pytest.LogCaptureFixture) -> list[tuple[int, str]]:
+    return [
+        (record.levelno, record.getMessage())
+        for record in caplog.records
+        if 'Pagination' in record.getMessage() or 'results LinkedIn reported' in record.getMessage()
+    ]
+
+
+@pytest.mark.parametrize(
+    ('limit', 'skip_promoted_jobs'), [(2, False), (0, False), (2, True)], ids=str
+)
+def test_a_search_of_one_exact_result_opens_no_other_page(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    limit: int,
+    skip_promoted_jobs: bool,
+) -> None:
+    caplog.set_level(logging.INFO, logger=Config.LOGGER_NAMESPACE)
+    # Past the end LinkedIn renders no card, which a next page would wait for and retry
+    browser = ResultsBrowser(['1'], [])
+    browser.total_text = '1 result'
+
+    events = _search(monkeypatch, browser, limit=limit, skip_promoted_jobs=skip_promoted_jobs)
+
+    assert _data(events) == ['1']
+    assert browser.opened == [0]
+    assert _pagination_logs(caplog) == [
+        (logging.INFO, '[engineer][1]\tReached the 1 results LinkedIn reported, stop')
+    ]
+
+
+def test_a_search_of_one_promoted_result_skipped_opens_no_other_page(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    browser = ResultsBrowser(['1'], [])
+    browser.total_text = '1 result'
+    browser.promoted.add('1')
+
+    assert _data(_search(monkeypatch, browser, limit=2, skip_promoted_jobs=True)) == []
+    assert browser.opened == [0]
+
+
+def test_a_search_whose_exact_total_fits_its_first_page_opens_no_other(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    browser = ResultsBrowser([str(job) for job in range(25)], [])
+    browser.total_text = '25 results'
+
+    assert len(_data(_search(monkeypatch, browser, limit=30))) == 25
+    assert browser.opened == [0]
+
+
+def test_a_search_from_an_offset_stops_at_its_exact_total(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    browser = ResultsBrowser(
+        [str(job) for job in range(25)], [str(job) for job in range(25, 30)], []
+    )
+    browser.total_text = '30 results'
+
+    events = _search(monkeypatch, browser, limit=30, page_offset=1)
+
+    assert _data(events) == [str(job) for job in range(25, 30)]
+    assert browser.opened == [25]
+
+
+def test_a_search_whose_exact_total_runs_past_a_page_goes_on_to_the_next(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    browser = ResultsBrowser([str(job) for job in range(25)], ['25'], [])
+    browser.total_text = '26 results'
+
+    assert len(_data(_search(monkeypatch, browser, limit=0))) == 26
+    assert browser.opened == [0, 25]
+
+
+@pytest.mark.parametrize('total_text', ['99+ results', ''])
+def test_a_search_whose_total_is_capped_or_unread_goes_on_to_the_next_page(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, total_text: str
+) -> None:
+    caplog.set_level(logging.INFO, logger=Config.LOGGER_NAMESPACE)
+    browser = ResultsBrowser(['1'], ['2'])
+    browser.total_text = total_text
+    browser.unrendered_openings.add(2)
+
+    assert _data(_search(monkeypatch, browser, limit=2)) == ['1', '2']
+    # The next page is opened, and opened once more when it does not render
+    assert browser.opened == [0, 25, 25]
+    levels = [level for level, _ in _pagination_logs(caplog)]
+    assert levels == [logging.INFO, logging.WARNING]
+
+
+def test_a_search_of_one_capped_result_goes_on_to_the_next_page(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    browser = ResultsBrowser(['1'], ['2'])
+    browser.total_text = '1+ results'
+
+    assert _data(_search(monkeypatch, browser, limit=2)) == ['1', '2']
+    assert browser.opened == [0, 25]
 
 
 def test_a_search_that_matches_nothing_begins_and_ends(monkeypatch: pytest.MonkeyPatch) -> None:
