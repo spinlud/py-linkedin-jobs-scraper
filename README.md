@@ -339,7 +339,7 @@ Alongside the core fields, each `EventData` also carries:
 * `salary`: the pay range pill (e.g. `'30K EUR/yr - 50K EUR/yr'`) when LinkedIn shows one, otherwise `''`.
 * `insights`: the job's other pills, such as workplace and employment type (e.g. `['Hybrid', 'Full-time']`).
 * `is_easy_apply`: `True` when the listing uses LinkedIn Easy Apply, `False` for an external apply flow.
-* `apply_link`: with `apply_link=True`, the off-LinkedIn application URL of an external job; always `''` for Easy Apply.
+* `apply_link`: with `apply_link=True`, the off-LinkedIn application URL of an external job; always `''` for Easy Apply. It is also `''` for an external job that has no apply button (such as a closed posting) or whose application URL cannot be extracted.
 * `applicant_count`: whichever applicant text the top line shows, `'N applicants'` or `'… people clicked apply'` (e.g. `'Over 100 people clicked apply'`), otherwise `''`.
 * `benefits`: the benefit names on the search result card's benefits pill (e.g. `['Medical', 'Vision', 'Dental']`). A `+N benefit(s)` remainder is dropped and a count-only pill (`'9 benefits'`) gives `[]`, so the list may be incomplete. Always `[]` for a single job, which has no card.
 * `reposted`: `True` when the top line marks the listing as reposted.

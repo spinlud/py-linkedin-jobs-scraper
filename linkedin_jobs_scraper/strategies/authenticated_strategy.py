@@ -1851,6 +1851,8 @@ class AuthenticatedStrategy:
         apply_button = page.locator(Selectors.applyBtn)
 
         if await apply_button.count() == 0:
+            # A closed posting has none: no warning, since nothing went wrong
+            debug(tag, 'No apply button found')
             return {'success': False, 'error': 'No apply button'}
 
         # A trusted click: some buttons answer a scripted one with nothing. A timeout of 0

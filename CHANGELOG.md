@@ -3,6 +3,13 @@
 Notable releases of `linkedin-jobs-scraper` are recorded here, in the format of
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Changed
+
+- An external job with no apply button (such as a closed posting) logs it at `DEBUG`; its
+  `apply_link` stays `''`. The README lists every case where `apply_link` is `''`.
+
 ## [10.0.2] - 2026-12-04
 
 ### Changed
