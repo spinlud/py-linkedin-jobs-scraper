@@ -104,14 +104,14 @@ def test_job_that_did_not_load_exits_1_with_a_line_even_when_quiet(
     if log_level is not None:
         monkeypatch.setenv('LOG_LEVEL', log_level)
     install_browsers(monkeypatch, UnrenderedJobBrowser, Calls())
-    url = f'https://www.linkedin.com/jobs/view/{JOB_ID}/'
+    url = f'https://www.linkedin.com/jobs/view/{JOB_ID}/?trackingId=abc#frag'
 
     exit_code = main_module.main([*flags, 'job', url, '--no-color'])
     captured = capsys.readouterr()
 
     assert exit_code == 1
     assert captured.out == ''
-    assert _error_lines(captured.err) == [f'❌ error: could not load job {url}']
+    assert _error_lines(captured.err) == [f'❌ error: could not load job {JOB_ID}']
 
 
 def test_job_not_found_exits_3_without_the_unloaded_line(

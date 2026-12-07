@@ -13,6 +13,7 @@ from ..login import LOGIN_TIMEOUT, print_credentials, sign_in
 from ..utils.browser import parse_proxy
 from ..utils.browser_errors import BROWSER_ERRORS
 from ..utils.session_source import display_path, resolve_login_profile
+from ..utils.url import get_job_id
 from .args import CliConfig, parse_args
 from .color import Colorizer, color_enabled
 from .events import Feedback, create_feedback, register_events
@@ -218,7 +219,7 @@ def _run(config: CliConfig) -> int:
         or raised_other
     )
     if unloaded_job:
-        feedback.report_unloaded_job(config.url_or_id)
+        feedback.report_unloaded_job(get_job_id(config.url_or_id))
 
     return compute_exit_code(
         raised_invalid_cookie=raised_invalid_cookie,

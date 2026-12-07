@@ -251,9 +251,9 @@ class Feedback:
         message = reason or 'session invalid or refused'
         self._print_error(message)
 
-    def report_unloaded_job(self, url_or_id: str) -> None:
+    def report_unloaded_job(self, job_id: str) -> None:
         """Print the line for a single job that was neither delivered nor ruled out."""
-        self._print_error(f'could not load job {url_or_id}')
+        self._print_error(f'could not load job {job_id}')
 
     def on_end(self) -> None:
         self._spinner.stop()

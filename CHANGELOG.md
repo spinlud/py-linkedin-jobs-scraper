@@ -15,7 +15,7 @@ Notable releases of `linkedin-jobs-scraper` are recorded here, in the format of
 ### Fixed
 
 - CLI: `lijs job` and `lijs jobs` exit `1` when a scrape emits an `ERROR` event, even when other
-  jobs were written, and `lijs job` exits `1` with `❌ error: could not load job <url-or-id>` when
+  jobs were written, and `lijs job` exits `1` with `❌ error: could not load job <job-id>` when
   the job was neither delivered nor found missing. Exit codes `2` and `3` still take precedence.
 - CLI: the `❌ error:` line shows only the first line of the error; the traceback is printed once,
   by the library logger.
