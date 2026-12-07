@@ -117,6 +117,24 @@ def test_begin_prints_location_and_count() -> None:
     assert '📍 London   200 results' in stream.getvalue()
 
 
+@pytest.mark.parametrize(
+    ('total', 'capped', 'count'),
+    [
+        (1, False, '1 result'),
+        (0, False, '0 results'),
+        (2, False, '2 results'),
+        (1, True, '1+ results'),
+    ],
+)
+def test_begin_counts_one_exact_result_in_the_singular(
+    total: int, capped: bool, count: str
+) -> None:
+    feedback, stream = _feedback(quiet=False)
+    feedback.on_begin(EventBegin(total=total, total_capped=capped, location='London'))
+
+    assert stream.getvalue().splitlines()[-1] == f'📍 London   {count}'
+
+
 def test_begin_prints_capped_total_with_plus() -> None:
     feedback, stream = _feedback(quiet=False)
     feedback.on_begin(EventBegin(total=99, total_capped=True, location='London'))

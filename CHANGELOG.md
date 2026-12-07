@@ -19,6 +19,10 @@ Notable releases of `linkedin-jobs-scraper` are recorded here, in the format of
   the job was neither delivered nor found missing. Exit codes `2` and `3` still take precedence.
 - CLI: the `❌ error:` line shows only the first line of the error; the traceback is printed once,
   by the library logger.
+- CLI: prints `1 result` rather than `1 results`.
+- Pagination: a search whose total LinkedIn reports exactly (not as `99+`) stops once its pages
+  cover that total, instead of opening an empty next page, waiting for it and logging
+  `Pagination failed, retrying`.
 - README: the Programmatic example gives its first query search keywords and registers its
   `on_metrics` callback, and the CLI `jobs` example uses a real location instead of `"Remote"`.
 

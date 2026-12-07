@@ -22,6 +22,7 @@ from ..utils.constants import FEED_URL, HOME_URL, JOBS_SEARCH_RESULTS_URL, JOBS_
 from ..utils.job_record import (
     JobDetails,
     RawJobDetails,
+    ResultsTotal,
     decode_safety_redirect,
     parse_job_details,
     parse_job_record,
@@ -532,6 +533,29 @@ class RunProgress:
         # LinkedIn stops serving results past MAX_RESULTS_CEILING, so no run advances start
         # beyond it.
         return pagination_index * PAGINATION_SIZE >= MAX_RESULTS_CEILING
+
+    def pagination_end(self, pagination_index: int, results: ResultsTotal) -> str | None:
+        """
+        Why the page at pagination_index holds no result, before it is opened
+        :param pagination_index: int the page about to be opened
+        :param results: ResultsTotal the total the first page reported
+        :return: str the reason to stop paginating, or None when the page may hold results
+        """
+
+        if self.is_past_ceiling(pagination_index):
+            return (
+                f'Reached the pagination ceiling of {MAX_RESULTS_CEILING} results, '
+                f'LinkedIn serves no more past it, stop'
+            )
+        # An exact total says where the results end. A capped or unread one says nothing, so
+        # those searches go on until a page has no new job.
+        if (
+            results.total is not None
+            and not results.capped
+            and pagination_index * PAGINATION_SIZE >= results.total
+        ):
+            return f'Reached the {results.total} results LinkedIn reported, stop'
+        return None
 
     def record_failure(self) -> bool:
         """
@@ -1313,7 +1337,7 @@ class AuthenticatedStrategy:
 
     async def _emit_begin(
         self, page: Page, tag: str, location: str, resolved_location: str
-    ) -> int | None:
+    ) -> ResultsTotal:
         """
         Emit the BEGIN event carrying LinkedIn's total result count
 
@@ -1324,7 +1348,8 @@ class AuthenticatedStrategy:
         :param tag: str
         :param location: str the location the search was asked for
         :param resolved_location: str
-        :return: int the total reported, or None when it could not be read
+        :return: ResultsTotal the total reported, None when it could not be read, and whether
+            LinkedIn capped it (as in '99+ results')
         """
 
         try:
@@ -1345,7 +1370,7 @@ class AuthenticatedStrategy:
             ),
         )
 
-        return total.total
+        return total
 
     @staticmethod
     async def _get_job_ids(page: Page, timeout: float = SCRIPT_TIMEOUT) -> list[str] | None:
@@ -2628,7 +2653,7 @@ class AuthenticatedStrategy:
         # is guarded against the re-entry that a mid-run session recovery causes.
         begin_emitted = False
         # The total the first page of results reported, None when it could not be read
-        total: int | None = None
+        results = ResultsTotal(total=None, capped=False)
 
         # Pagination loop
         while progress.wants_more(metrics.processed):
@@ -2658,10 +2683,10 @@ class AuthenticatedStrategy:
 
             if not begin_emitted:
                 begin_emitted = True
-                total = await self._emit_begin(page, tag, location, resolved_location)
+                results = await self._emit_begin(page, tag, location, resolved_location)
 
             await AuthenticatedStrategy._require_readable_cards(
-                page, tag, job_ids, pagination_index, total
+                page, tag, job_ids, pagination_index, results.total
             )
 
             if job_ids is None or AuthenticatedStrategy._ends_results(tag, progress, job_ids):
@@ -2710,12 +2735,9 @@ class AuthenticatedStrategy:
             # Try to paginate
             pagination_index += 1
 
-            if progress.is_past_ceiling(pagination_index):
-                info(
-                    tag,
-                    f'Reached the pagination ceiling of {MAX_RESULTS_CEILING} results, '
-                    f'LinkedIn serves no more past it, stop',
-                )
+            pagination_end = progress.pagination_end(pagination_index, results)
+            if pagination_end is not None:
+                info(tag, pagination_end)
                 break
 
             info(tag, f'Pagination requested [{pagination_index}]')

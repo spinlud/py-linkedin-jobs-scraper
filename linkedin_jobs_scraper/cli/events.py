@@ -194,7 +194,8 @@ class Feedback:
         if begin.total is None:
             count = 'results: unknown total'
         else:
-            count = f'{begin.total}{"+" if begin.total_capped else ""} results'
+            noun = 'result' if begin.total == 1 and not begin.total_capped else 'results'
+            count = f'{begin.total}{"+" if begin.total_capped else ""} {noun}'
         self._println('📍 ' + self._color.cyan(self._color.bold(location)) + '   ' + count)
         self._spinner.set_label('searching…')
 
