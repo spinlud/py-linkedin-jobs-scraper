@@ -322,7 +322,7 @@ wheels = [
 
 [[package]]
 name = "linkedin-jobs-scraper"
-version = "10.0.2"
+version = "10.0.3"
 source = { editable = "." }
 dependencies = [
     { name = "patchright" },
