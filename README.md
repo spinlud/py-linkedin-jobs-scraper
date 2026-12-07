@@ -107,7 +107,7 @@ python -m linkedin_jobs_scraper --help
 Search jobs matching the provided query, locations and filters:
 
 ```shell script
-lijs jobs "software engineer" --location "United States" --location "Remote" --limit 50
+lijs jobs "software engineer" --location "United States" --location "United Kingdom" --limit 50
 lijs jobs "data scientist" --geo-id 103644278 --time week --type full-time,contract \
   --experience senior --workplace remote,hybrid --verified --apply-link --chrome-profile <path>
 ```
@@ -252,11 +252,13 @@ scraper = LinkedinScraper(
 # Add event listeners
 scraper.on(Events.BEGIN, on_begin)
 scraper.on(Events.DATA, on_data)
+scraper.on(Events.METRICS, on_metrics)
 scraper.on(Events.ERROR, on_error)
 scraper.on(Events.END, on_end)
 
 queries = [
     Query(
+        query='Software Engineer',
         options=QueryOptions(
             limit=27  # Limit the number of jobs to scrape. Use 0 to scrape all available jobs (LinkedIn serves up to ~1000).
         )
@@ -344,6 +346,7 @@ Alongside the core fields, each `EventData` also carries:
 * `benefits`: the benefit names on the search result card's benefits pill (e.g. `['Medical', 'Vision', 'Dental']`). A `+N benefit(s)` remainder is dropped and a count-only pill (`'9 benefits'`) gives `[]`, so the list may be incomplete. Always `[]` for a single job, which has no card.
 * `reposted`: `True` when the top line marks the listing as reposted.
 * `company_link`, `company_employee_count`: the company's LinkedIn page and its size (e.g. `'201-500 employees'`) from the "About the company" section.
+* `job_index`: the job's 0-based position within its result page, not a counter across the run. It restarts on each page and has gaps where jobs are skipped or fail. Always `-1` for a single job.
 
 `date` is an ISO `YYYY-MM-DD` string approximated from `date_text` at the precision it gives
 (minutes and hours resolve to today; weeks, months and years are approximated at 7, 30 and 365
@@ -669,6 +672,9 @@ It is possible to customize queries with the following filters:
 
 Several values of one filter match any of them; different filters must all match, as in
 LinkedIn's own filter panel.
+
+LinkedIn applies the workplace filter (`on_site_or_remote`) loosely: its results may include
+postings of another workplace type. The scraper passes them through as LinkedIn serves them.
 
 Not supported, because LinkedIn's current jobs page ignores them: sort order (`RelevanceFilters`),
 base salary (`SalaryBaseFilters`), industry (`IndustryFilters`), job function

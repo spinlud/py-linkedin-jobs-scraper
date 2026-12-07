@@ -9,6 +9,13 @@ Notable releases of `linkedin-jobs-scraper` are recorded here, in the format of
 
 - An external job with no apply button (such as a closed posting) logs it at `DEBUG`; its
   `apply_link` stays `''`. The README lists every case where `apply_link` is `''`.
+- README: documents `EventData.job_index` as a position within its result page, and that
+  LinkedIn applies the workplace filter loosely.
+
+### Fixed
+
+- README: the Programmatic example gives its first query search keywords and registers its
+  `on_metrics` callback, and the CLI `jobs` example uses a real location instead of `"Remote"`.
 
 ## [10.0.2] - 2026-12-04
 
