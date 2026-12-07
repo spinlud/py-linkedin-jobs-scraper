@@ -144,16 +144,20 @@ def compute_exit_code(
     invalid_session: bool,
     not_found: bool,
     raised_other: bool,
+    had_error: bool,
+    unloaded_job: bool,
 ) -> int:
     """Map the run outcomes onto an exit code.
 
-    Precedence: a refused session outranks a missing job, which outranks any other error.
+    Precedence: a refused session outranks a missing job, which outranks any other error:
+    a raised exception, an ERROR event, or a single job that was neither delivered nor
+    ruled out.
     """
     if raised_invalid_cookie or invalid_session:
         return 2
     if not_found:
         return 3
-    if raised_other:
+    if raised_other or had_error or unloaded_job:
         return 1
     return 0
 
@@ -202,6 +206,24 @@ def _run(config: CliConfig) -> int:
     ):
         print(f'error: {other_message}', file=sys.stderr, flush=True)
 
+    # scrape_job skips a job it could neither read nor rule out, a throttled or unrendered
+    # page, without an event
+    unloaded_job = config.subcommand == 'job' and not (
+        feedback.delivered
+        or feedback.not_found
+        or feedback.invalid_session
+        or feedback.had_error
+        or raised_invalid_cookie
+        or raised_other
+    )
+    if unloaded_job:
+        feedback.report_unloaded_job(config.url_or_id)
+
     return compute_exit_code(
-        raised_invalid_cookie, feedback.invalid_session, feedback.not_found, raised_other
+        raised_invalid_cookie,
+        feedback.invalid_session,
+        feedback.not_found,
+        raised_other,
+        feedback.had_error,
+        unloaded_job,
     )

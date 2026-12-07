@@ -195,7 +195,7 @@ accepted on every subcommand, before or after it.
 | Code | Meaning |
 | --- | --- |
 | `0` | Success |
-| `1` | Generic error, including `PageStructureError` |
+| `1` | Error: a scrape error (an `ERROR` event, even when other jobs were written), `PageStructureError`, or a `job` that could not be loaded, as when throttled, without being found or ruled out |
 | `2` | Invalid session: the Chrome profile is missing or empty, no usable session in the profile or from the cookies, or LinkedIn refused it |
 | `3` | Job not found (`job`) |
 | `130` | `login` interrupted with Ctrl-C |
