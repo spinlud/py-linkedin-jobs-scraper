@@ -1,3 +1,4 @@
+raise RuntimeError("throwaway: forced live-suite failure")
 #!/usr/bin/env python
 """Live end-to-end tests for the command line interface.
 
