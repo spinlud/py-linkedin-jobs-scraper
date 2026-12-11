@@ -31,3 +31,10 @@ from linkedin_jobs_scraper.utils.text import clean_applicant_count
 )
 def test_clean_applicant_count(text: str, expected: str) -> None:
     assert clean_applicant_count(text) == expected
+
+
+def test_first_word() -> None:
+    from linkedin_jobs_scraper.utils.text import first_word
+
+    assert first_word('  hello\tworld') == 'hello'
+    assert first_word('') == ''

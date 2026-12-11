@@ -31,4 +31,5 @@ def clean_applicant_count(text: str) -> str:
 
 def first_word(text: str) -> str:
     """The first whitespace-separated word of `text`."""
-    return text.split(' ')[1]
+    parts = text.split(maxsplit=1)
+    return parts[0] if parts else ''
