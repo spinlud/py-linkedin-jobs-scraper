@@ -7,6 +7,7 @@ _APPLICANT_CLAUSE_RE = re.compile(r'(?i)(over\s+)?[\d,]+\+?\s+(?:applicants?|peo
 
 
 def normalize_spaces(text: str) -> str:
+    """Collapses every run of whitespace into one space."""
     return re.sub('[\r\n\t ]+', ' ', text)
 
 
