@@ -7,12 +7,9 @@ reviews:
   disable_cache: true
   auto_approvals:
     enabled: false
+  # Reviews run only when asked with `@coderabbitai review`.
   auto_review:
-    enabled: true
-    auto_incremental_review: false
-    # Reviews pull requests into these branches as well as into master.
-    base_branches:
-      - ^port/patchright$
+    enabled: false
   # Each of these can push commits or open pull requests.
   finishing_touches:
     autofix:
