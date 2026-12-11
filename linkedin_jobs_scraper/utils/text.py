@@ -11,7 +11,7 @@ def normalize_spaces(text: str) -> str:
 
 
 def clean_applicant_count(text: str) -> str:
-    """Reduce the raw applicant segment to just the applicant clause.
+    """Reduce the raw applicant segment to the applicant clause alone.
 
     The tertiary description container is not always separated by "·" from adjacent
     badges (e.g. "Over 100 people clicked apply Promoted by hirer"), so the raw segment
