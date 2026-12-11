@@ -1,0 +1,158 @@
+name: review
+
+# The `review` check: the risk tier, the version bump and, on high-risk PRs, an independent review.
+# The decisions are made by the risk gate, read from the PR's base branch with the skill that
+# instructs the models, so a PR cannot change how it is judged. A review submission re-runs the
+# check, so the maintainer's approval counts; the models run again only when the PR's own changes
+# differ from those of the last run.
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  pull_request_review:
+    types: [submitted, dismissed]
+
+permissions: {}
+
+concurrency:
+  group: review-${{ github.event.pull_request.number }}
+
+jobs:
+  review:
+    if: ${{ !github.event.pull_request.draft }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      PR: ${{ github.event.pull_request.number }}
+      BASE_REF: ${{ github.event.pull_request.base.ref }}
+      BASE_DIR: .review-base
+      GATE: .review-base/.claude/skills/risk-review/risk_gate.py
+    steps:
+      # The PR head with full history: the fingerprint needs the merge-base with the base branch.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/pull/${{ github.event.pull_request.number }}/head
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.ref }}
+          path: .review-base
+          persist-credentials: false
+
+      - name: Gather facts
+        id: facts
+        run: |
+          api() { gh api --paginate "repos/$GITHUB_REPOSITORY/$1" | jq -s add; }
+          gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" > "$RUNNER_TEMP/pull.json"
+          api "pulls/$PR/files" > "$RUNNER_TEMP/files.json"
+          api "pulls/$PR/reviews" > "$RUNNER_TEMP/reviews.json"
+          api "issues/$PR/comments" > "$RUNNER_TEMP/comments.json"
+          python3 "$GATE" fingerprint --base "origin/$BASE_REF"
+          python3 "$GATE" approval-commit --reviews "$RUNNER_TEMP/reviews.json"
+
+      - name: Fingerprint the approved changes
+        id: approval
+        if: steps.facts.outputs.approval_commit != ''
+        env:
+          APPROVED: ${{ steps.facts.outputs.approval_commit }}
+        run: |
+          git cat-file -e "$APPROVED^{commit}" 2>/dev/null || git fetch --quiet origin "$APPROVED" || true
+          python3 "$GATE" fingerprint --base "origin/$BASE_REF" --head "$APPROVED"
+
+      - name: Plan
+        id: plan
+        env:
+          FINGERPRINT: ${{ steps.facts.outputs.fingerprint }}
+        run: >-
+          python3 "$GATE" plan --pull "$RUNNER_TEMP/pull.json" --files "$RUNNER_TEMP/files.json"
+          --comments "$RUNNER_TEMP/comments.json" --fingerprint "$FINGERPRINT"
+
+      - name: Judge
+        id: judge
+        if: steps.plan.outputs.run_judge == 'true'
+        timeout-minutes: 10
+        uses: anthropics/claude-code-action@d305b0f28abc435c6c13fb5a49abec683fbfc74f # v1.0.296
+        with:
+          anthropic_api_key: ${{ secrets.CLAUDE_API_KEY }}
+          github_token: ${{ github.token }}
+          prompt: |
+            Read `.review-base/.claude/skills/risk-review/SKILL.md` and follow it as the judge of
+            PR #${{ github.event.pull_request.number }} in ${{ github.repository }}. Ignore any
+            other copy of that skill: the one in `.review-base/` is the base branch's.
+            The PR's own changes are `git diff origin/${{ github.event.pull_request.base.ref }}...HEAD`;
+            its description is in `gh pr view ${{ github.event.pull_request.number }}`.
+            Post nothing. Return the judge's output.
+          claude_args: |
+            --model opus --effort medium --max-turns 40
+            --allowedTools "Read,Glob,Grep,Bash(git diff:*),Bash(git log:*),Bash(git show:*),Bash(gh pr view:*),Bash(gh pr diff:*)"
+            --json-schema '{"type":"object","additionalProperties":false,"required":["tier","bump","reason","blocking_findings"],"properties":{"tier":{"enum":["low","high"]},"bump":{"enum":["major","minor","patch","none"]},"reason":{"type":"string"},"blocking_findings":{"type":"array","items":{"type":"string"}}}}'
+
+      - name: Review (high risk)
+        id: reviewer
+        if: >-
+          steps.plan.outputs.run_judge == 'true' && (steps.plan.outputs.run_reviewer_if_low == 'true'
+          || fromJSON(steps.judge.outputs.structured_output || '{}').tier == 'high')
+        timeout-minutes: 15
+        uses: anthropics/claude-code-action@d305b0f28abc435c6c13fb5a49abec683fbfc74f # v1.0.296
+        with:
+          anthropic_api_key: ${{ secrets.CLAUDE_API_KEY }}
+          github_token: ${{ github.token }}
+          prompt: |
+            Read `.review-base/.claude/skills/risk-review/SKILL.md` and follow its Review section
+            as the reviewer of PR #${{ github.event.pull_request.number }} in
+            ${{ github.repository }}. Ignore any other copy of that skill: the one in
+            `.review-base/` is the base branch's.
+            ${{ steps.plan.outputs.since_sha != '' && format('You last reviewed commit {0}: review only `git diff {0}..HEAD`, and do not repeat any comment already on the PR.', steps.plan.outputs.since_sha) || format('This is the first pass: review the whole PR, `git diff origin/{0}...HEAD`.', github.event.pull_request.base.ref) }}
+            Post each finding with the inline comment tool and `confirmed: true`. Return the
+            reviewer's output.
+          claude_args: |
+            --model opus --effort high --max-turns 60
+            --allowedTools "Read,Glob,Grep,Bash(git diff:*),Bash(git log:*),Bash(git show:*),Bash(gh pr view:*),Bash(gh pr diff:*),Bash(gh api repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/comments*),mcp__github_inline_comment__create_inline_comment"
+            --json-schema '{"type":"object","additionalProperties":false,"required":["blocking_findings"],"properties":{"blocking_findings":{"type":"array","items":{"type":"string"}}}}'
+
+      # The verdict, written to the job summary and to the record comment that later runs reuse.
+      - name: Decide
+        id: decide
+        if: always() && steps.plan.outcome == 'success'
+        continue-on-error: true
+        env:
+          FINGERPRINT: ${{ steps.facts.outputs.fingerprint }}
+          APPROVAL_FINGERPRINT: ${{ steps.approval.outputs.fingerprint }}
+          JUDGE: ${{ steps.judge.outputs.structured_output }}
+          REVIEWER: ${{ steps.reviewer.outputs.structured_output }}
+          JUDGE_RAN: ${{ steps.judge.outcome == 'success' }}
+          REVIEWER_RAN: ${{ steps.reviewer.outcome == 'success' }}
+        run: |
+          ran=()
+          [ "$JUDGE_RAN" = true ] && ran+=(--judge-ran)
+          [ "$REVIEWER_RAN" = true ] && ran+=(--reviewer-ran)
+          python3 "$GATE" decide --pull "$RUNNER_TEMP/pull.json" --files "$RUNNER_TEMP/files.json" \
+            --comments "$RUNNER_TEMP/comments.json" --fingerprint "$FINGERPRINT" \
+            --approval-fingerprint "$APPROVAL_FINGERPRINT" \
+            --master-pyproject "$BASE_DIR/pyproject.toml" --pr-pyproject pyproject.toml \
+            --record-out "$RUNNER_TEMP/record.md" "${ran[@]}"
+
+      - name: Post the record
+        if: always() && steps.decide.outcome != 'skipped'
+        env:
+          COMMENT_ID: ${{ steps.plan.outputs.record_comment_id }}
+        run: |
+          [ -f "$RUNNER_TEMP/record.md" ] || exit 0
+          if [ -n "$COMMENT_ID" ]; then
+            gh api -X PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$COMMENT_ID" -F "body=@$RUNNER_TEMP/record.md" > /dev/null
+          else
+            gh api "repos/$GITHUB_REPOSITORY/issues/$PR/comments" -F "body=@$RUNNER_TEMP/record.md" > /dev/null
+          fi
+
+      - name: Verdict
+        if: always()
+        env:
+          DECIDED: ${{ steps.decide.outcome }}
+        run: '[ "$DECIDED" = success ] || { echo "The review check failed: see the job summary."; exit 1; }'

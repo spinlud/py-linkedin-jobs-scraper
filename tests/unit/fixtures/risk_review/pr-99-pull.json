@@ -1,0 +1,23 @@
+{
+  "number": 99,
+  "draft": false,
+  "user": {
+    "login": "sghiaseddin",
+    "type": "User"
+  },
+  "author_association": "NONE",
+  "head": {
+    "sha": "9822954a764a5aa372fc7da84ea6226796c80583",
+    "ref": "fix-authenticated-linkedin-selectors",
+    "repo": {
+      "full_name": "sghiaseddin/py-linkedin-jobs-scraper"
+    }
+  },
+  "base": {
+    "sha": "08027757aee33bcd7d43adb929d3725658d027e7",
+    "ref": "master",
+    "repo": {
+      "full_name": "spinlud/py-linkedin-jobs-scraper"
+    }
+  }
+}

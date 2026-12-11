@@ -1,0 +1,471 @@
+[
+  {
+    "filename": ".github/workflows/ci.yml",
+    "status": "modified",
+    "additions": 0,
+    "deletions": 2,
+    "changes": 2
+  },
+  {
+    "filename": "AGENTS.md",
+    "status": "modified",
+    "additions": 3,
+    "deletions": 3,
+    "changes": 6
+  },
+  {
+    "filename": "CHANGELOG.md",
+    "status": "modified",
+    "additions": 78,
+    "deletions": 0,
+    "changes": 78
+  },
+  {
+    "filename": "README.md",
+    "status": "modified",
+    "additions": 58,
+    "deletions": 39,
+    "changes": 97
+  },
+  {
+    "filename": "docs/adr/0001-browser-automation-stack.md",
+    "status": "modified",
+    "additions": 3,
+    "deletions": 3,
+    "changes": 6
+  },
+  {
+    "filename": "examples/example1.py",
+    "status": "modified",
+    "additions": 0,
+    "deletions": 2,
+    "changes": 2
+  },
+  {
+    "filename": "linkedin_jobs_scraper/cli/args.py",
+    "status": "modified",
+    "additions": 27,
+    "deletions": 12,
+    "changes": 39
+  },
+  {
+    "filename": "linkedin_jobs_scraper/cli/events.py",
+    "status": "modified",
+    "additions": 6,
+    "deletions": 0,
+    "changes": 6
+  },
+  {
+    "filename": "linkedin_jobs_scraper/cli/main.py",
+    "status": "modified",
+    "additions": 21,
+    "deletions": 7,
+    "changes": 28
+  },
+  {
+    "filename": "linkedin_jobs_scraper/cli/mapping.py",
+    "status": "modified",
+    "additions": 5,
+    "deletions": 5,
+    "changes": 10
+  },
+  {
+    "filename": "linkedin_jobs_scraper/exceptions/__init__.py",
+    "status": "modified",
+    "additions": 2,
+    "deletions": 2,
+    "changes": 4
+  },
+  {
+    "filename": "linkedin_jobs_scraper/exceptions/exceptions.py",
+    "status": "modified",
+    "additions": 7,
+    "deletions": 7,
+    "changes": 14
+  },
+  {
+    "filename": "linkedin_jobs_scraper/linkedin_scraper.py",
+    "status": "modified",
+    "additions": 133,
+    "deletions": 121,
+    "changes": 254
+  },
+  {
+    "filename": "linkedin_jobs_scraper/login.py",
+    "status": "modified",
+    "additions": 116,
+    "deletions": 106,
+    "changes": 222
+  },
+  {
+    "filename": "linkedin_jobs_scraper/strategies/authenticated_strategy.py",
+    "status": "modified",
+    "additions": 611,
+    "deletions": 545,
+    "changes": 1156
+  },
+  {
+    "filename": "linkedin_jobs_scraper/utils/browser.py",
+    "status": "added",
+    "additions": 482,
+    "deletions": 0,
+    "changes": 482
+  },
+  {
+    "filename": "linkedin_jobs_scraper/utils/browser_errors.py",
+    "status": "modified",
+    "additions": 15,
+    "deletions": 6,
+    "changes": 21
+  },
+  {
+    "filename": "linkedin_jobs_scraper/utils/chrome_driver.py",
+    "status": "removed",
+    "additions": 0,
+    "deletions": 430,
+    "changes": 430
+  },
+  {
+    "filename": "linkedin_jobs_scraper/utils/event_loop.py",
+    "status": "added",
+    "additions": 21,
+    "deletions": 0,
+    "changes": 21
+  },
+  {
+    "filename": "linkedin_jobs_scraper/utils/location_picker.py",
+    "status": "modified",
+    "additions": 78,
+    "deletions": 55,
+    "changes": 133
+  },
+  {
+    "filename": "linkedin_jobs_scraper/utils/logger.py",
+    "status": "modified",
+    "additions": 0,
+    "deletions": 4,
+    "changes": 4
+  },
+  {
+    "filename": "linkedin_jobs_scraper/utils/pacing.py",
+    "status": "modified",
+    "additions": 15,
+    "deletions": 22,
+    "changes": 37
+  },
+  {
+    "filename": "linkedin_jobs_scraper/utils/page_script.py",
+    "status": "modified",
+    "additions": 53,
+    "deletions": 33,
+    "changes": 86
+  },
+  {
+    "filename": "linkedin_jobs_scraper/utils/session.py",
+    "status": "modified",
+    "additions": 112,
+    "deletions": 52,
+    "changes": 164
+  },
+  {
+    "filename": "linkedin_jobs_scraper/utils/session_source.py",
+    "status": "modified",
+    "additions": 12,
+    "deletions": 37,
+    "changes": 49
+  },
+  {
+    "filename": "package.json",
+    "status": "modified",
+    "additions": 0,
+    "deletions": 1,
+    "changes": 1
+  },
+  {
+    "filename": "pyproject.toml",
+    "status": "modified",
+    "additions": 1,
+    "deletions": 1,
+    "changes": 2
+  },
+  {
+    "filename": "tests/browser/conftest.py",
+    "status": "modified",
+    "additions": 97,
+    "deletions": 45,
+    "changes": 142
+  },
+  {
+    "filename": "tests/browser/fake_linkedin.py",
+    "status": "modified",
+    "additions": 24,
+    "deletions": 1,
+    "changes": 25
+  },
+  {
+    "filename": "tests/browser/fake_proxy.py",
+    "status": "added",
+    "additions": 78,
+    "deletions": 0,
+    "changes": 78
+  },
+  {
+    "filename": "tests/browser/network_block.py",
+    "status": "modified",
+    "additions": 59,
+    "deletions": 27,
+    "changes": 86
+  },
+  {
+    "filename": "tests/browser/test_driver.py",
+    "status": "modified",
+    "additions": 17,
+    "deletions": 29,
+    "changes": 46
+  },
+  {
+    "filename": "tests/browser/test_job_details.py",
+    "status": "modified",
+    "additions": 19,
+    "deletions": 24,
+    "changes": 43
+  },
+  {
+    "filename": "tests/browser/test_launch.py",
+    "status": "added",
+    "additions": 220,
+    "deletions": 0,
+    "changes": 220
+  },
+  {
+    "filename": "tests/browser/test_session_lost.py",
+    "status": "added",
+    "additions": 140,
+    "deletions": 0,
+    "changes": 140
+  },
+  {
+    "filename": "tests/manual/geoid_live.py",
+    "status": "modified",
+    "additions": 1,
+    "deletions": 10,
+    "changes": 11
+  },
+  {
+    "filename": "tests/manual/mid_run_recovery.py",
+    "status": "modified",
+    "additions": 9,
+    "deletions": 11,
+    "changes": 20
+  },
+  {
+    "filename": "tests/manual/network_headers_probe.py",
+    "status": "removed",
+    "additions": 0,
+    "deletions": 679,
+    "changes": 679
+  },
+  {
+    "filename": "tests/manual/remote_probe.py",
+    "status": "removed",
+    "additions": 0,
+    "deletions": 312,
+    "changes": 312
+  },
+  {
+    "filename": "tests/manual/throttle_backoff.py",
+    "status": "removed",
+    "additions": 0,
+    "deletions": 482,
+    "changes": 482
+  },
+  {
+    "filename": "tests/manual/validate_fields.py",
+    "status": "modified",
+    "additions": 1,
+    "deletions": 5,
+    "changes": 6
+  },
+  {
+    "filename": "tests/test_programmatic.py",
+    "status": "modified",
+    "additions": 0,
+    "deletions": 13,
+    "changes": 13
+  },
+  {
+    "filename": "tests/unit/test_apply_link.py",
+    "status": "added",
+    "additions": 165,
+    "deletions": 0,
+    "changes": 165
+  },
+  {
+    "filename": "tests/unit/test_browser_errors.py",
+    "status": "modified",
+    "additions": 200,
+    "deletions": 170,
+    "changes": 370
+  },
+  {
+    "filename": "tests/unit/test_browser_lifetime.py",
+    "status": "added",
+    "additions": 157,
+    "deletions": 0,
+    "changes": 157
+  },
+  {
+    "filename": "tests/unit/test_browser_masking.py",
+    "status": "modified",
+    "additions": 116,
+    "deletions": 103,
+    "changes": 219
+  },
+  {
+    "filename": "tests/unit/test_chrome_driver_resolution.py",
+    "status": "removed",
+    "additions": 0,
+    "deletions": 244,
+    "changes": 244
+  },
+  {
+    "filename": "tests/unit/test_cli_login.py",
+    "status": "modified",
+    "additions": 35,
+    "deletions": 15,
+    "changes": 50
+  },
+  {
+    "filename": "tests/unit/test_cli_mapping.py",
+    "status": "modified",
+    "additions": 9,
+    "deletions": 6,
+    "changes": 15
+  },
+  {
+    "filename": "tests/unit/test_cookie_errors.py",
+    "status": "added",
+    "additions": 59,
+    "deletions": 0,
+    "changes": 59
+  },
+  {
+    "filename": "tests/unit/test_example.py",
+    "status": "modified",
+    "additions": 11,
+    "deletions": 12,
+    "changes": 23
+  },
+  {
+    "filename": "tests/unit/test_interrupts.py",
+    "status": "modified",
+    "additions": 318,
+    "deletions": 135,
+    "changes": 453
+  },
+  {
+    "filename": "tests/unit/test_job_events.py",
+    "status": "modified",
+    "additions": 156,
+    "deletions": 60,
+    "changes": 216
+  },
+  {
+    "filename": "tests/unit/test_launch_options.py",
+    "status": "added",
+    "additions": 235,
+    "deletions": 0,
+    "changes": 235
+  },
+  {
+    "filename": "tests/unit/test_launch_parameters.py",
+    "status": "added",
+    "additions": 238,
+    "deletions": 0,
+    "changes": 238
+  },
+  {
+    "filename": "tests/unit/test_listeners.py",
+    "status": "added",
+    "additions": 101,
+    "deletions": 0,
+    "changes": 101
+  },
+  {
+    "filename": "tests/unit/test_location_resolution.py",
+    "status": "modified",
+    "additions": 54,
+    "deletions": 12,
+    "changes": 66
+  },
+  {
+    "filename": "tests/unit/test_pacing.py",
+    "status": "modified",
+    "additions": 24,
+    "deletions": 15,
+    "changes": 39
+  },
+  {
+    "filename": "tests/unit/test_page_script.py",
+    "status": "modified",
+    "additions": 90,
+    "deletions": 45,
+    "changes": 135
+  },
+  {
+    "filename": "tests/unit/test_public_names.py",
+    "status": "modified",
+    "additions": 1,
+    "deletions": 1,
+    "changes": 2
+  },
+  {
+    "filename": "tests/unit/test_scraping_flow.py",
+    "status": "added",
+    "additions": 228,
+    "deletions": 0,
+    "changes": 228
+  },
+  {
+    "filename": "tests/unit/test_search_paths.py",
+    "status": "modified",
+    "additions": 48,
+    "deletions": 81,
+    "changes": 129
+  },
+  {
+    "filename": "tests/unit/test_session.py",
+    "status": "modified",
+    "additions": 98,
+    "deletions": 48,
+    "changes": 146
+  },
+  {
+    "filename": "tests/unit/test_session_recovery.py",
+    "status": "added",
+    "additions": 136,
+    "deletions": 0,
+    "changes": 136
+  },
+  {
+    "filename": "tests/unit/test_session_source.py",
+    "status": "modified",
+    "additions": 148,
+    "deletions": 189,
+    "changes": 337
+  },
+  {
+    "filename": "tests/unit/test_strategy.py",
+    "status": "modified",
+    "additions": 3,
+    "deletions": 2,
+    "changes": 5
+  },
+  {
+    "filename": "uv.lock",
+    "status": "modified",
+    "additions": 131,
+    "deletions": 206,
+    "changes": 337
+  }
+]

@@ -1,0 +1,23 @@
+[
+  {
+    "filename": "CHANGELOG.md",
+    "status": "modified",
+    "additions": 1,
+    "deletions": 1,
+    "changes": 2
+  },
+  {
+    "filename": "pyproject.toml",
+    "status": "modified",
+    "additions": 1,
+    "deletions": 1,
+    "changes": 2
+  },
+  {
+    "filename": "uv.lock",
+    "status": "modified",
+    "additions": 1,
+    "deletions": 1,
+    "changes": 2
+  }
+]
