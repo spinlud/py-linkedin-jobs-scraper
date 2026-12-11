@@ -1,8 +1,8 @@
 """Tests for the gate's decisions behind the statuses posted from the maintainer's machine:
 `review/neon` (`npm run review`) and `e2e/live` (`npm run test:e2e:live`).
 
-`agy-output.json` is a real `agy -p --output-format json` result; other outputs change only its
-`structured_output`. Fingerprints are opaque strings: the gate only compares them.
+`agy-output.json` is a real `agy -p --output-format json` result and `e2e-statuses.json` a real
+`e2e/live` status posted by the wrapper; other inputs change only some of their fields. Fingerprints are opaque strings: the gate only compares them.
 """
 
 from __future__ import annotations
@@ -159,13 +159,14 @@ def test_a_run_that_skipped_for_lack_of_a_session_is_not_a_pass() -> None:
 
 
 def status(state: str, description: str, login: str = 'spinlud-bot') -> dict[str, object]:
-    return {
-        'state': state,
-        'context': 'e2e/live',
-        'description': description,
-        'target_url': None,
-        'creator': {'login': login},
-    }
+    """A status in the shape of `e2e-statuses.json`, with another state, description and author."""
+    captured = json.loads((FIXTURES / 'e2e-statuses.json').read_text())[0]
+    return {**captured, 'state': state, 'description': description, 'creator': {'login': login}}
+
+
+def test_the_captured_pass_is_reused_on_the_same_changes() -> None:
+    captured = json.loads((FIXTURES / 'e2e-statuses.json').read_text())
+    assert find_e2e_pass(captured, '9143f8bcfe5a') == 'live suite passed · fp=9143f8bcfe5a'
 
 
 def test_an_earlier_pass_with_the_same_fingerprint_is_reused() -> None:
