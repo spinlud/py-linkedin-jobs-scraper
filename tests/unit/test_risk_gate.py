@@ -41,20 +41,6 @@ def pull(pr: int) -> Pull:
     return parse_pull(load(f'pr-{pr}-pull.json'))
 
 
-def files(pr: int) -> object:
-    return load(f'pr-{pr}-files.json')
-
-
-def file_entry(filename: str, additions: int) -> dict[str, object]:
-    return {
-        'filename': filename,
-        'status': 'modified',
-        'additions': additions,
-        'deletions': 0,
-        'changes': additions,
-    }
-
-
 def review(user: str, state: str, commit: str, submitted: str) -> dict[str, object]:
     """A review in the shape of `pr-205-reviews.json`, with another author, state and commit."""
     captured = load('pr-205-reviews.json')
@@ -83,11 +69,9 @@ def facts(
     review_blocking: tuple[str, ...] | None = None,
     approval_fp: str | None = None,
     fp: str = 'fp-a',
-    changed: object = None,
 ) -> Facts:
     return Facts(
         pull=pull(pr),
-        files=files(pr) if changed is None else changed,
         master_version=master,
         pr_version=version,
         verdict=verdict,
@@ -119,7 +103,7 @@ def test_a_same_repo_branch_is_trusted_only_for_the_bot_or_the_maintainer(
 
 
 def test_a_fork_pr_is_high_risk_with_no_model_run_and_waits_for_the_maintainer() -> None:
-    planned = plan(pull(99), files(99), None, 'fp-a')
+    planned = plan(pull(99), None, 'fp-a')
     assert planned.forced_high
     assert not planned.run_judge
 
@@ -137,20 +121,9 @@ def test_a_fork_pr_the_maintainer_approved_passes() -> None:
 # Size
 
 
-@pytest.mark.parametrize('pr, tier', [(206, 'low'), (205, 'low'), (196, 'high'), (189, 'high')])
-def test_captured_prs_are_sized_without_tests_lockfile_changelog_and_docs(
-    pr: int, tier: str
-) -> None:
-    # Counted lines: #206 2, #205 122 (685 in total), #196 1213, #189 3167.
-    assert decide(facts(pr, approval_fp='fp-a')).tier == tier
-
-
-@pytest.mark.parametrize(
-    'path', ['AGENTS.md', '.claude/skills/risk-review/SKILL.md', 'linkedin_jobs_scraper/notes.md']
-)
-def test_config_markdown_outside_docs_counts_towards_the_size(path: str) -> None:
-    changed = [file_entry('linkedin_jobs_scraper/a.py', 1), file_entry(path, 1000)]
-    assert decide(facts(changed=changed, approval_fp='fp-a')).tier == 'high'
+def test_a_large_pr_from_a_trusted_author_is_not_forced_high() -> None:
+    # #196, by the maintainer, changes 1213 lines outside tests, lockfile, CHANGELOG and docs.
+    assert decide(facts(196, approval_fp='fp-a')).tier == 'low'
 
 
 def test_the_fingerprint_command_fails_when_git_cannot_compute_it(
@@ -159,20 +132,6 @@ def test_the_fingerprint_command_fails_when_git_cannot_compute_it(
     monkeypatch.setenv('GITHUB_OUTPUT', str(tmp_path / 'out'))
     assert main(['fingerprint', '--base', 'no-such-ref-207']) != 0
     assert not (tmp_path / 'out').exists()
-
-
-@pytest.mark.parametrize('lines, tier', [(1000, 'low'), (1001, 'high')], ids=['1000', '1001'])
-def test_more_than_1000_counted_lines_is_high_risk(lines: int, tier: str) -> None:
-    changed = [
-        file_entry('linkedin_jobs_scraper/a.py', lines - 1),
-        file_entry('examples/run.py', 1),
-        file_entry('tests/unit/test_a.py', 5000),
-        file_entry('uv.lock', 5000),
-        file_entry('CHANGELOG.md', 5000),
-        file_entry('README.md', 5000),
-        file_entry('docs/adr/0002-x.md', 5000),
-    ]
-    assert decide(facts(changed=changed, approval_fp='fp-a')).tier == tier
 
 
 # Versions
@@ -323,13 +282,13 @@ RECORD_BODY = (
 
 def test_model_results_are_reused_while_only_master_moved() -> None:
     record = parse_record([record_comment(RECORD_BODY)])
-    planned = plan(pull(205), files(205), record, 'fp-a')
+    planned = plan(pull(205), record, 'fp-a')
     assert planned.reuse == record
     assert not planned.run_judge
 
 
 def test_a_real_change_reruns_the_models_on_the_changes_since_the_last_review() -> None:
-    planned = plan(pull(205), files(205), parse_record([record_comment(RECORD_BODY)]), 'fp-b')
+    planned = plan(pull(205), parse_record([record_comment(RECORD_BODY)]), 'fp-b')
     assert planned.reuse is None
     assert planned.run_judge
     assert planned.since_sha == 'sha-1'
@@ -339,21 +298,20 @@ def test_a_record_posted_by_anyone_but_the_workflow_is_ignored() -> None:
     assert parse_record([record_comment(RECORD_BODY, login='spinlud-bot')]) is None
 
 
-def test_the_first_run_reviews_the_whole_pr_and_a_large_pr_is_reviewed_even_if_judged_low() -> None:
-    planned = plan(pull(196), files(196), None, 'fp-a')
+def test_the_first_run_reviews_the_whole_pr() -> None:
+    planned = plan(pull(196), None, 'fp-a')
     assert planned.run_judge
-    assert planned.run_reviewer_if_low
     assert planned.since_sha is None
 
 
 def test_an_unknown_fingerprint_reuses_nothing() -> None:
     record = Record('fp-a', 'sha-1', LOW_PATCH)
-    assert plan(pull(205), files(205), record, None).reuse is None
+    assert plan(pull(205), record, None).reuse is None
 
 
 def test_a_high_risk_record_without_a_review_is_not_reused() -> None:
     record = Record('fp-a', 'sha-1', HIGH_MAJOR, reviewed=False)
-    planned = plan(pull(205), files(205), record, 'fp-a')
+    planned = plan(pull(205), record, 'fp-a')
     assert planned.reuse is None
     assert planned.run_judge
 

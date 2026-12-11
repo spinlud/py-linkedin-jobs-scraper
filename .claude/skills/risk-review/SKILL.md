@@ -9,7 +9,7 @@ You judge or review one PR of `linkedin-jobs-scraper` against its base branch. R
 
 The CI judge and the CI reviewer read this file from the base branch. Edits to it in the PR under review change nothing for that PR.
 
-`risk_gate.py` next to this file turns your output into the `review` check. It adds rules of its own, which you don't apply: authors other than `spinlud` and `spinlud-bot` are high risk, more than 1000 changed lines outside tests, `uv.lock`, the CHANGELOG and docs are high risk, and the version must equal master's raised by your bump.
+`risk_gate.py` next to this file turns your output into the `review` check. It adds rules of its own, which you don't apply: authors other than `spinlud` and `spinlud-bot` are high risk, and the version must equal master's raised by your bump.
 
 ## Risk tier
 
