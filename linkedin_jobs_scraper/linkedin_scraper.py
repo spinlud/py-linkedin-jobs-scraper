@@ -56,7 +56,7 @@ class LinkedinScraper:
     coroutine function; the run waits for it either way, so a slow callback slows the run.
 
     Args:
-        headless (bool): Run Chrome without a window.
+        headless (bool): Run Chrome without a visible window.
         slow_mo (float): Seconds slept between jobs, to avoid 429 (Too many requests) errors. It is the
             floor on that sleep, so the fastest the run will ever go rather than the pace it keeps:
             unless adaptive_slow_mo is off, a run that gets throttled paces itself above this number
