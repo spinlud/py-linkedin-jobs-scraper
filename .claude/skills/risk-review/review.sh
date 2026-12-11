@@ -12,7 +12,7 @@ gate neon-plan --comments "$tmp/comments.json" --fingerprint "$fingerprint"
 round=$(val round) since=$(val since_sha) previous=$(val previous)
 
 escalate() {
-  gh pr edit "$pr" --repo "$repo" --add-reviewer spinlud > /dev/null
+  gh api "repos/$repo/pulls/$pr/requested_reviewers" -f 'reviewers[]=spinlud' > /dev/null
   echo "Blocking findings remain after round $round: PR #$pr is handed to the maintainer."
 }
 
