@@ -90,6 +90,7 @@ jobs:
             The PR's own changes are `git diff origin/${{ github.event.pull_request.base.ref }}...HEAD`;
             its description is in `gh pr view ${{ github.event.pull_request.number }}`.
             Post nothing. Return the judge's output.
+          show_full_output: true
           claude_args: |
             --model opus --effort medium --max-turns 40
             --allowedTools "Read,Glob,Grep,Bash(git diff:*),Bash(git log:*),Bash(git show:*),Bash(gh pr view:*),Bash(gh pr diff:*)"
@@ -113,6 +114,7 @@ jobs:
             ${{ steps.plan.outputs.since_sha != '' && format('You last reviewed commit {0}: review only `git diff {0}..HEAD`, and do not repeat any comment already on the PR.', steps.plan.outputs.since_sha) || format('This is the first pass: review the whole PR, `git diff origin/{0}...HEAD`.', github.event.pull_request.base.ref) }}
             Post each finding with the inline comment tool and `confirmed: true`. Return the
             reviewer's output.
+          show_full_output: true
           claude_args: |
             --model opus --effort high --max-turns 60
             --allowedTools "Read,Glob,Grep,Bash(git diff:*),Bash(git log:*),Bash(git show:*),Bash(gh pr view:*),Bash(gh pr diff:*),Bash(gh api repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/comments*),mcp__github_inline_comment__create_inline_comment"
