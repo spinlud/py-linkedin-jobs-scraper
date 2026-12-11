@@ -1,8 +1,9 @@
-"""Risk gate: turns facts about a PR into the verdict of the `review` check.
+"""Risk gate: turns facts about a PR into the verdict of the `review` check and of the statuses
+posted locally, `review/neon` (`review.sh`) and `e2e/live` (`e2e.sh`).
 
-The decision functions are pure: they take `gh api` JSON, the judge's structured output, versions
-and fingerprints, and return decisions. The I/O sits at the bottom of the file: `fingerprint` runs
-git, and `main` is the command the `review` workflow calls.
+The decision functions are pure: they take `gh api` JSON, the models' structured output, versions,
+test reports and fingerprints, and return decisions. The I/O sits at the bottom of the file:
+`fingerprint` runs git, and `main` is the command the `review` workflow and the local scripts call.
 
 Usage (each JSON argument is a file holding `gh api` output):
   risk_gate.py plan --pull P --files F --comments C --fingerprint FP
@@ -10,6 +11,10 @@ Usage (each JSON argument is a file holding `gh api` output):
       --approval-fingerprint AFP --master-pyproject M --pr-pyproject H
       [--judge-ran] [--reviewer-ran]   (judge and reviewer output in $JUDGE and $REVIEWER)
   risk_gate.py fingerprint --base REF [--head REF]
+  risk_gate.py neon-plan --comments C --fingerprint FP
+  risk_gate.py neon-result --agy-output A --fingerprint FP --round N --head SHA --comment-out O
+  risk_gate.py e2e-reuse --statuses S --fingerprint FP
+  risk_gate.py e2e-result --junit J --fingerprint FP
 """
 
 from __future__ import annotations
@@ -24,6 +29,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
+from xml.etree import ElementTree
 
 MAINTAINER = 'spinlud'
 BOT = 'spinlud-bot'
@@ -414,6 +420,164 @@ def render_record(record: Record, summary: str) -> str:
     return f'{RECORD_MARKER}{json.dumps(payload)} -->\n{summary}'
 
 
+# The local Neon review (`review/neon`) and the live e2e run (`e2e/live`)
+
+NEON_MARKER = '<!-- neon-review '
+ROUND_CAP = 5
+STATUS_LIMIT = 140
+StatusState = Literal['success', 'failure']
+
+
+def parse_agy_review(text: str | None) -> tuple[tuple[str, ...], tuple[str, ...]] | None:
+    """Blocking findings and suggestions of an `agy --output-format json` run, or None when the
+    run failed or its structured output is missing or malformed."""
+    try:
+        obj: object = json.loads(text or '')
+    except ValueError:
+        return None
+    if _get(obj, 'status') != 'SUCCESS':
+        return None
+    blocking = _strings(_get(obj, 'structured_output', 'blocking_findings'))
+    suggestions = _strings(_get(obj, 'structured_output', 'suggestions'))
+    if blocking is None:
+        return None
+    return blocking, suggestions or ()
+
+
+@dataclass(frozen=True)
+class NeonRecord:
+    """What Neon found in round `round`, on the changes with fingerprint `fingerprint`."""
+
+    fingerprint: str
+    head_sha: str
+    round: int
+    blocking: tuple[str, ...]
+    url: str | None = field(default=None, compare=False)
+
+
+def parse_neon_record(comments: object) -> NeonRecord | None:
+    """The latest Neon record in `GET issues/{n}/comments`, posted by the bot or the maintainer."""
+    found = None
+    for comment in _list(comments):
+        body = _str(comment, 'body') or ''
+        if _str(comment, 'user', 'login') not in TRUSTED_AUTHORS or not body.startswith(
+            NEON_MARKER
+        ):
+            continue
+        try:
+            obj: object = json.loads(body[len(NEON_MARKER) :].split(' -->', 1)[0])
+        except ValueError:
+            continue
+        fp, head = _str(obj, 'fingerprint'), _str(obj, 'head_sha')
+        blocking, number = _strings(_get(obj, 'blocking')), _int(obj, 'round')
+        if fp is None or head is None or blocking is None or number < 1:
+            continue
+        found = NeonRecord(fp, head, number, blocking, _str(comment, 'html_url'))
+    return found
+
+
+def render_neon_comment(record: NeonRecord, suggestions: Sequence[str]) -> str:
+    payload = {
+        'fingerprint': record.fingerprint,
+        'head_sha': record.head_sha,
+        'round': record.round,
+        'blocking': list(record.blocking),
+    }
+    lines = [
+        f'{NEON_MARKER}{json.dumps(payload)} -->',
+        f'### Neon review, round {record.round}',
+        '',
+        f'Commit {record.head_sha}, fingerprint `{record.fingerprint}`.',
+        '',
+        '**Blocking**',
+        *(f'- {finding}' for finding in record.blocking or ('none',)),
+        '',
+        '**Suggestions**',
+        *(f'- {finding}' for finding in suggestions or ('none',)),
+    ]
+    status = neon_status(record.fingerprint, record.round, record.blocking)
+    if status.escalate:
+        lines += ['', f'@{MAINTAINER}: blocking findings are still open after {ROUND_CAP} rounds.']
+    return '\n'.join(lines) + '\n'
+
+
+@dataclass(frozen=True)
+class NeonPlan:
+    reuse: NeonRecord | None
+    round: int
+    since_sha: str | None
+
+
+def neon_plan(record: NeonRecord | None, fingerprint: str | None) -> NeonPlan:
+    """Reuse the last review while the PR's own changes are unchanged; otherwise review the next
+    round, only what came after the last reviewed commit."""
+    if record is None:
+        return NeonPlan(None, 1, None)
+    if can_reuse(record.fingerprint, fingerprint):
+        return NeonPlan(record, record.round, None)
+    return NeonPlan(None, record.round + 1, record.head_sha)
+
+
+@dataclass(frozen=True)
+class NeonStatus:
+    state: StatusState
+    description: str
+    escalate: bool
+
+
+def _description(text: str) -> str:
+    return text if len(text) <= STATUS_LIMIT else text[: STATUS_LIMIT - 1] + '…'
+
+
+def neon_status(fingerprint: str, round: int, blocking: Sequence[str]) -> NeonStatus:
+    """`review/neon`: green only with no blocking findings; from round 5 a red one goes to the
+    maintainer."""
+    escalate = bool(blocking) and round >= ROUND_CAP
+    summary = f'{len(blocking)} blocking' if blocking else 'no blocking findings'
+    if escalate:
+        summary += ', for the maintainer'
+    return NeonStatus(
+        'failure' if blocking else 'success',
+        _description(f'round {round} · {summary} · fp={fingerprint}'),
+        escalate,
+    )
+
+
+def e2e_passed(junit_xml: str) -> bool:
+    """A live run passes only when tests ran and none failed, errored or skipped: the suite skips
+    itself without a session."""
+    totals = {'tests': 0, 'failures': 0, 'errors': 0, 'skipped': 0}
+    try:
+        root = ElementTree.fromstring(junit_xml)
+    except ElementTree.ParseError:
+        return False
+    for suite in root.iter('testsuite'):
+        for key in totals:
+            totals[key] += int(suite.get(key) or 0)
+    return totals['tests'] > 0 and totals['failures'] + totals['errors'] + totals['skipped'] == 0
+
+
+def e2e_description(fingerprint: str) -> str:
+    return _description(f'live suite passed · fp={fingerprint}')
+
+
+def find_e2e_pass(statuses: object, fingerprint: str | None) -> str | None:
+    """The description of an `e2e/live` pass on the changes with `fingerprint`, posted by the bot
+    or the maintainer, among the statuses of the PR's commits."""
+    if fingerprint is None:
+        return None
+    for entry in _list(statuses):
+        description = _str(entry, 'description') or ''
+        if (
+            _str(entry, 'context') == 'e2e/live'
+            and _str(entry, 'state') == 'success'
+            and _str(entry, 'creator', 'login') in TRUSTED_AUTHORS
+            and description.endswith(f'fp={fingerprint}')
+        ):
+            return description
+    return None
+
+
 # I/O: git and the command line
 
 
@@ -525,6 +689,51 @@ def _fingerprint_command(args: argparse.Namespace) -> int:
     return 0
 
 
+def _neon_plan_command(args: argparse.Namespace) -> int:
+    record = parse_neon_record(_read_json(args.comments))
+    planned = neon_plan(record, args.fingerprint or None)
+    reused = planned.reuse
+    status = neon_status(reused.fingerprint, reused.round, reused.blocking) if reused else None
+    _output(
+        reuse=str(reused is not None).lower(),
+        round=str(planned.round),
+        since_sha=planned.since_sha or '',
+        state=status.state if status else '',
+        description=status.description if status else '',
+        escalate=str(bool(status and status.escalate)).lower(),
+        url=(reused.url or '') if reused else '',
+        previous=json.dumps(list(record.blocking) if record else []),
+    )
+    return 0
+
+
+def _neon_result_command(args: argparse.Namespace) -> int:
+    review = parse_agy_review(Path(args.agy_output).read_text())
+    if review is None:
+        _output(state='error', description='the Neon review could not run', escalate='false')
+        return 0
+    blocking, suggestions = review
+    record = NeonRecord(args.fingerprint, args.head, args.round, blocking)
+    status = neon_status(record.fingerprint, record.round, blocking)
+    Path(args.comment_out).write_text(render_neon_comment(record, suggestions))
+    _output(
+        state=status.state, description=status.description, escalate=str(status.escalate).lower()
+    )
+    return 0
+
+
+def _e2e_reuse_command(args: argparse.Namespace) -> int:
+    _output(description=find_e2e_pass(_read_json(args.statuses), args.fingerprint or None) or '')
+    return 0
+
+
+def _e2e_result_command(args: argparse.Namespace) -> int:
+    junit = Path(args.junit)
+    passed = junit.is_file() and e2e_passed(junit.read_text())
+    _output(passed=str(passed).lower(), description=e2e_description(args.fingerprint))
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split('\n', 1)[0] if __doc__ else None)
     commands = parser.add_subparsers(required=True)
@@ -547,6 +756,23 @@ def main(argv: Sequence[str] | None = None) -> int:
     fp_parser.set_defaults(handler=_fingerprint_command)
     fp_parser.add_argument('--base', required=True)
     fp_parser.add_argument('--head', default='HEAD')
+    neon = commands.add_parser('neon-plan')
+    neon.set_defaults(handler=_neon_plan_command)
+    neon.add_argument('--comments', required=True)
+    neon.add_argument('--fingerprint', default='')
+    result = commands.add_parser('neon-result')
+    result.set_defaults(handler=_neon_result_command)
+    for option in ('--agy-output', '--fingerprint', '--head', '--comment-out'):
+        result.add_argument(option, required=True)
+    result.add_argument('--round', type=int, required=True)
+    reuse = commands.add_parser('e2e-reuse')
+    reuse.set_defaults(handler=_e2e_reuse_command)
+    reuse.add_argument('--statuses', required=True)
+    reuse.add_argument('--fingerprint', default='')
+    e2e = commands.add_parser('e2e-result')
+    e2e.set_defaults(handler=_e2e_result_command)
+    for option in ('--junit', '--fingerprint'):
+        e2e.add_argument(option, required=True)
     args = parser.parse_args(argv)
     handler = args.handler
     if not callable(handler):
