@@ -4,7 +4,7 @@ status: accepted
 
 # Agents merge and release; the maintainer reviews only high blast radius
 
-Agents merge their own PRs, and every merge whose version changed is published to PyPI and tagged. The maintainer's approval is needed only when a PR is judged high risk or touches a code-owned file. GitHub enforces this through `CODEOWNERS`, the "master" ruleset and its required checks (`ci`, `review`, `review/neon`, `e2e/live`), not through agent instructions. The design is on [#207](https://github.com/spinlud/py-linkedin-jobs-scraper/issues/207).
+Agents merge their own PRs, and every merge whose version is above every `v*` tag is published to PyPI and tagged. The maintainer's approval is needed only when a PR is judged high risk or touches a code-owned file. GitHub enforces this through `CODEOWNERS`, the "master" ruleset and its required checks (`ci`, `review`, `review/neon`, `e2e/live`), not through agent instructions. The design is on [#207](https://github.com/spinlud/py-linkedin-jobs-scraper/issues/207).
 
 **Why.** Most PRs are well scoped and tested, so the maintainer's merge, release and deployment clicks added only delay, and master drifted ahead of PyPI between releases.
 

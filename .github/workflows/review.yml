@@ -64,7 +64,8 @@ jobs:
           APPROVED: ${{ steps.facts.outputs.approval_commit }}
         run: |
           git cat-file -e "$APPROVED^{commit}" 2>/dev/null || git fetch --quiet origin "$APPROVED" || true
-          python3 "$GATE" fingerprint --base "origin/$BASE_REF" --head "$APPROVED"
+          # An approved commit git cannot reach leaves no fingerprint: the approval is stale.
+          python3 "$GATE" fingerprint --base "origin/$BASE_REF" --head "$APPROVED" || true
 
       - name: Plan
         id: plan

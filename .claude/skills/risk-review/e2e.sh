@@ -2,11 +2,18 @@
 # shellcheck source-path=SCRIPTDIR
 # `npm run test:e2e:live [PR]`: runs the live suite on the PR head with the signed-in test profile
 # and sets `e2e/live` on it when every test passed. An earlier pass on the same fingerprint is
-# reused without a live run.
+# reused without a live run, and a PR that keeps the base's version passes without one.
 # shellcheck source=common.sh
 source "$(dirname "$0")/common.sh"
 
 [ -z "$(git status --porcelain)" ] || die 'the working tree has changes: the tested commit must be the PR head'
+
+git show "origin/$base:pyproject.toml" > "$tmp/base-pyproject.toml"
+gate e2e-required --base-pyproject "$tmp/base-pyproject.toml" --pr-pyproject pyproject.toml
+if [ "$(val required)" = false ]; then
+  post_status e2e/live success 'no release, live suite not required'
+  exit
+fi
 
 for sha in $(gh api --paginate "repos/$repo/pulls/$pr/commits" -q '.[].sha'); do
   gh api --paginate "repos/$repo/commits/$sha/statuses"

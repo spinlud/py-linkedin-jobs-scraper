@@ -14,6 +14,7 @@ Usage (each JSON argument is a file holding `gh api` output):
   risk_gate.py neon-plan --comments C --fingerprint FP
   risk_gate.py neon-result --agy-output A --fingerprint FP --round N --head SHA --comment-out O
   risk_gate.py e2e-reuse --statuses S --fingerprint FP
+  risk_gate.py e2e-required --base-pyproject B --pr-pyproject H
   risk_gate.py e2e-result --junit J --fingerprint FP
   risk_gate.py release-tag --pyproject P   (tags read from `git tag --list 'v*'`)
 """
@@ -101,16 +102,12 @@ def parse_pull(obj: object) -> Pull:
 
 
 def _is_excluded(path: str) -> bool:
-    return (
-        path.startswith(('tests/', 'docs/'))
-        or path.endswith('.md')
-        or path in ('uv.lock', 'CHANGELOG.md')
-    )
+    return path.startswith(('tests/', 'docs/')) or path in ('uv.lock', 'CHANGELOG.md', 'README.md')
 
 
 def counted_lines(files: object) -> int:
     """Changed lines of `GET pulls/{n}/files`, without tests, the lockfile, the CHANGELOG and
-    docs (`docs/` and every Markdown file)."""
+    docs (`docs/` and README.md). Other Markdown, such as AGENTS.md and skills, counts."""
     return sum(
         _int(entry, 'additions') + _int(entry, 'deletions')
         for entry in _list(files)
@@ -173,17 +170,27 @@ def version_problem(master: str | None, pr: str | None, bump: Bump) -> str | Non
 
 
 def release_tag(version: str, tags: Sequence[str]) -> str | None:
-    """The `v*` tag to publish `version` under, or None when it equals the latest `v*` tag.
-
-    Latest means highest MAJOR.MINOR.PATCH; tags of another shape are ignored.
+    """The `v*` tag to publish `version` under, or None unless `version` is above every
+    MAJOR.MINOR.PATCH `v*` tag: a reverted bump ships as the next patch, never as an old version.
+    Tags of another shape are ignored.
     """
+    current = _SEMVER.match(version)
+    if current is None or f'v{version}' in tags:
+        return None
     released = [
         tuple(int(part) for part in match.groups())
         for tag in tags
         if (match := _SEMVER.match(tag.removeprefix('v')))
     ]
-    latest = '.'.join(str(part) for part in max(released)) if released else None
-    return None if version == latest else f'v{version}'
+    above = not released or tuple(int(part) for part in current.groups()) > max(released)
+    return f'v{version}' if above else None
+
+
+def e2e_required(base_pyproject: str, pr_pyproject: str) -> bool:
+    """Whether `e2e/live` needs a live run: only a PR whose version changed releases. An
+    unreadable version requires it."""
+    base, pr = read_version(base_pyproject), read_version(pr_pyproject)
+    return base is None or pr is None or base != pr
 
 
 # The judge's and the reviewer's structured output
@@ -596,23 +603,20 @@ def find_e2e_pass(statuses: object, fingerprint: str | None) -> str | None:
 # I/O: git and the command line
 
 
-def fingerprint(base: str, head: str = 'HEAD') -> str | None:
+def fingerprint(base: str, head: str = 'HEAD') -> str:
     """Patch-id of the PR's own changes, independent of the base commit.
 
-    Zero context lines keep it stable when master changes lines next to the PR's hunks. None
-    when git cannot compute it, for example when `head` was force-pushed away.
+    Zero context lines keep it stable when master changes lines next to the PR's hunks. Raises
+    CalledProcessError when git cannot compute it, for example when `head` was force-pushed away.
     """
-    try:
-        merge_base = _git('merge-base', base, head).strip()
-        diff = _git(
-            'diff', '-U0', '--no-color', '--no-ext-diff', '--binary', '--no-renames',
-            merge_base, head,
-        )  # fmt: skip
-        out = subprocess.run(
-            ['git', 'patch-id', '--stable'], input=diff, capture_output=True, text=True, check=True
-        ).stdout
-    except subprocess.CalledProcessError:
-        return None
+    merge_base = _git('merge-base', base, head).strip()
+    diff = _git(
+        'diff', '-U0', '--no-color', '--no-ext-diff', '--binary', '--no-renames',
+        merge_base, head,
+    )  # fmt: skip
+    out = subprocess.run(
+        ['git', 'patch-id', '--stable'], input=diff, capture_output=True, text=True, check=True
+    ).stdout
     return out.split()[0][:12] if out.strip() else 'empty'
 
 
@@ -700,7 +704,12 @@ def _approval_commit_command(args: argparse.Namespace) -> int:
 
 
 def _fingerprint_command(args: argparse.Namespace) -> int:
-    _output(fingerprint=fingerprint(args.base, args.head) or '')
+    try:
+        value = fingerprint(args.base, args.head)
+    except subprocess.CalledProcessError as error:
+        sys.stderr.write(f'git could not compute the fingerprint: {error.stderr or error}\n')
+        return 1
+    _output(fingerprint=value)
     return 0
 
 
@@ -723,7 +732,8 @@ def _neon_plan_command(args: argparse.Namespace) -> int:
 
 
 def _neon_result_command(args: argparse.Namespace) -> int:
-    review = parse_agy_review(Path(args.agy_output).read_text())
+    agy_output = Path(args.agy_output)
+    review = parse_agy_review(agy_output.read_text() if agy_output.is_file() else None)
     if review is None:
         _output(state='error', description='the Neon review could not run', escalate='false')
         return 0
@@ -746,6 +756,14 @@ def _e2e_result_command(args: argparse.Namespace) -> int:
     junit = Path(args.junit)
     passed = junit.is_file() and e2e_passed(junit.read_text())
     _output(passed=str(passed).lower(), description=e2e_description(args.fingerprint))
+    return 0
+
+
+def _e2e_required_command(args: argparse.Namespace) -> int:
+    required = e2e_required(
+        Path(args.base_pyproject).read_text(), Path(args.pr_pyproject).read_text()
+    )
+    _output(required=str(required).lower())
     return 0
 
 
@@ -798,6 +816,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     e2e.set_defaults(handler=_e2e_result_command)
     for option in ('--junit', '--fingerprint'):
         e2e.add_argument(option, required=True)
+    required = commands.add_parser('e2e-required')
+    required.set_defaults(handler=_e2e_required_command)
+    for option in ('--base-pyproject', '--pr-pyproject'):
+        required.add_argument(option, required=True)
     release = commands.add_parser('release-tag')
     release.set_defaults(handler=_release_tag_command)
     release.add_argument('--pyproject', required=True)

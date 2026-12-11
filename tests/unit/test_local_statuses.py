@@ -10,11 +10,14 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
 from risk_gate import (
     ROUND_CAP,
     NeonRecord,
     e2e_passed,
+    e2e_required,
     find_e2e_pass,
+    main,
     neon_plan,
     neon_status,
     parse_agy_review,
@@ -183,3 +186,55 @@ def test_a_pass_on_other_changes_or_by_someone_else_is_not_reused() -> None:
 def test_other_contexts_and_states_are_not_a_pass() -> None:
     review = {**status('success', 'x · fp=fp-a'), 'context': 'review/neon'}
     assert find_e2e_pass([review, status('failure', 'x · fp=fp-a')], 'fp-a') is None
+
+
+# Statuses from missing or empty tool output
+
+
+def outputs(path: Path) -> dict[str, str]:
+    lines = path.read_text().splitlines()
+    return dict(line.split('=', 1) for line in lines)
+
+
+@pytest.mark.parametrize('content', [None, ''], ids=['missing', 'empty'])
+def test_no_agy_output_is_an_error_not_a_review(
+    content: str | None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    out, agy = tmp_path / 'out', tmp_path / 'agy.json'
+    if content is not None:
+        agy.write_text(content)
+    monkeypatch.setenv('GITHUB_OUTPUT', str(out))
+    argv = ['neon-result', '--agy-output', str(agy), '--fingerprint', 'fp-a', '--round', '1']
+    assert main([*argv, '--head', 'sha-1', '--comment-out', str(tmp_path / 'c.md')]) == 0
+    assert outputs(out)['state'] == 'error'
+
+
+def test_a_live_run_without_a_report_did_not_pass(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    out = tmp_path / 'out'
+    monkeypatch.setenv('GITHUB_OUTPUT', str(out))
+    assert main(['e2e-result', '--junit', str(tmp_path / 'none.xml'), '--fingerprint', 'fp-a']) == 0
+    assert outputs(out)['passed'] == 'false'
+
+
+# Whether a PR needs the live suite
+
+
+def pyproject(version: str) -> str:
+    return f'[project]\nname = "linkedin-jobs-scraper"\nversion = "{version}"\n'
+
+
+@pytest.mark.parametrize(
+    ('base', 'pr', 'required'),
+    [('10.0.3', '10.0.3', False), ('10.0.3', '10.0.4', True), ('10.0.3', '11.0.0', True)],
+    ids=['unchanged', 'patch', 'major'],
+)
+def test_the_live_suite_is_required_only_when_the_version_changed(
+    base: str, pr: str, required: bool
+) -> None:
+    assert e2e_required(pyproject(base), pyproject(pr)) is required
+
+
+def test_an_unreadable_version_requires_the_live_suite() -> None:
+    assert e2e_required('[tool.x]\n', pyproject('10.0.3')) is True

@@ -32,7 +32,7 @@ Most of these fail silently or cost the account, and offline tests stay green.
 Live runs use the signed-in test profile (`LI_CHROME_USER_DATA_DIR=~/.lijs/chrome-profile`), one at a time: Chrome locks a profile. A failure usually means LinkedIn changed its page.
 
 - **Live checks.** Run a scoped one whenever a change needs it, during development too: one query and a handful of jobs through the CLI. A PR that touches LinkedIn-facing code (selectors, page scripts, navigation, session) has a "Live check" section with the command and what it showed.
-- **Before a releasing PR merges,** `npm run test:e2e:live` runs the full suite on the PR head and sets `e2e/live`.
+- **Before every PR merges,** `npm run test:e2e:live` sets `e2e/live` on the PR head: it runs the full suite when the PR's version changed, and posts a pass without a live run otherwise.
 
 ## Review and merge
 
@@ -40,7 +40,7 @@ Live runs use the signed-in test profile (`LI_CHROME_USER_DATA_DIR=~/.lijs/chrom
 
 1. Open the PR ready for review, then run `npm run review`: Gemini 4 Neon reviews it and sets `review/neon`.
 2. Fix each blocking finding, from Neon or from the `review` check, or say in the PR why it does not apply, then run `npm run review` again. After 5 rounds the PR goes to the maintainer.
-3. A PR whose version changed runs `npm run test:e2e:live`.
+3. Run `npm run test:e2e:live` on every PR.
 4. Enable auto-merge (`gh pr merge --auto --merge`). Bring the branch up to date when master moves; the gate reuses the reviews, the live run and the approval while the PR's own changes are the same.
 
 A fork PR: the maintainer reads it before you run its code live, post its statuses, or enable auto-merge.
