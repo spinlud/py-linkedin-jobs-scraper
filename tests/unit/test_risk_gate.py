@@ -20,6 +20,7 @@ from risk_gate import (
     Verdict,
     approval_commit,
     decide,
+    main,
     parse_pull,
     parse_record,
     parse_verdict,
@@ -142,6 +143,22 @@ def test_captured_prs_are_sized_without_tests_lockfile_changelog_and_docs(
 ) -> None:
     # Counted lines: #206 2, #205 122 (685 in total), #196 1213, #189 3167.
     assert decide(facts(pr, approval_fp='fp-a')).tier == tier
+
+
+@pytest.mark.parametrize(
+    'path', ['AGENTS.md', '.claude/skills/risk-review/SKILL.md', 'linkedin_jobs_scraper/notes.md']
+)
+def test_config_markdown_outside_docs_counts_towards_the_size(path: str) -> None:
+    changed = [file_entry('linkedin_jobs_scraper/a.py', 1), file_entry(path, 1000)]
+    assert decide(facts(changed=changed, approval_fp='fp-a')).tier == 'high'
+
+
+def test_the_fingerprint_command_fails_when_git_cannot_compute_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv('GITHUB_OUTPUT', str(tmp_path / 'out'))
+    assert main(['fingerprint', '--base', 'no-such-ref-207']) != 0
+    assert not (tmp_path / 'out').exists()
 
 
 @pytest.mark.parametrize('lines, tier', [(1000, 'low'), (1001, 'high')], ids=['1000', '1001'])
@@ -352,9 +369,20 @@ def test_a_high_risk_record_without_a_review_is_not_reused() -> None:
         ('10.0.3', ['v9.10.0', 'v10.0.3', 'v10.0.10-rc1'], None),
         ('10.0.10', ['v10.0.9', 'v10.0.3'], 'v10.0.10'),
         ('1.0.0', [], 'v1.0.0'),
+        ('10.0.2', ['v10.0.2', 'v10.0.3'], None),
+        ('10.0.1', ['v10.0.2', 'v10.0.3'], None),
+    ],
+    ids=[
+        'next',
+        'latest',
+        'other-shapes',
+        'numeric-order',
+        'first',
+        'reverted-bump',
+        'untagged-older',
     ],
 )
-def test_release_tag_only_when_the_version_differs_from_the_latest_tag(
+def test_release_tag_only_when_the_version_is_above_every_tag(
     version: str, tags: list[str], expected: str | None
 ) -> None:
     assert release_tag(version, tags) == expected

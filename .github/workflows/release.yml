@@ -1,7 +1,7 @@
 name: release
 
-# Every push to master whose package version differs from the latest `v*` tag is published to
-# PyPI and tagged. The risk gate decides; a push that keeps the version does nothing.
+# Every push to master whose package version is above every `v*` tag is published to PyPI and
+# tagged. The risk gate decides; any other push does nothing.
 
 on:
   push:
@@ -56,6 +56,9 @@ jobs:
       - run: uv build
 
       - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        # A re-run after a publish whose tagging failed skips the uploaded files and tags.
+        with:
+          skip-existing: true
 
       # Tagged after publishing, so a tag always names a version that is on PyPI.
       - name: Tag the release
