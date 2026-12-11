@@ -83,6 +83,7 @@ jobs:
         with:
           anthropic_api_key: ${{ secrets.CLAUDE_API_KEY }}
           github_token: ${{ github.token }}
+          show_full_output: true
           prompt: |
             Read `.review-base/.claude/skills/risk-review/SKILL.md` and follow it as the judge of
             PR #${{ github.event.pull_request.number }} in ${{ github.repository }}. Ignore any
@@ -105,6 +106,7 @@ jobs:
         with:
           anthropic_api_key: ${{ secrets.CLAUDE_API_KEY }}
           github_token: ${{ github.token }}
+          show_full_output: true
           prompt: |
             Read `.review-base/.claude/skills/risk-review/SKILL.md` and follow its Review section
             as the reviewer of PR #${{ github.event.pull_request.number }} in
