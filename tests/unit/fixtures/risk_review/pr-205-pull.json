@@ -1,0 +1,23 @@
+{
+  "number": 205,
+  "draft": false,
+  "user": {
+    "login": "spinlud",
+    "type": "User"
+  },
+  "author_association": "OWNER",
+  "head": {
+    "sha": "bd298abdf4e881b994d0b8d7afaf15541e475163",
+    "ref": "fix/v10-0-2-report-findings",
+    "repo": {
+      "full_name": "spinlud/py-linkedin-jobs-scraper"
+    }
+  },
+  "base": {
+    "sha": "c04b4156cd01c12ad2d743d69f8125d03a80fb9b",
+    "ref": "master",
+    "repo": {
+      "full_name": "spinlud/py-linkedin-jobs-scraper"
+    }
+  }
+}
