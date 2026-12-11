@@ -191,7 +191,7 @@ class Query(_Base):
 
     def merge_options(self, options: QueryOptions) -> None:
         if self.options.limit is None:
-            self.options.limit = options.limit if options.limit is not None else 25
+            self.options.limit = options.limit if options.limit is not None else 10
 
         if self.options.apply_link is None:
             self.options.apply_link = (
