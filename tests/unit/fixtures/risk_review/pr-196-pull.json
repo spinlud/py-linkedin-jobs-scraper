@@ -1,0 +1,23 @@
+{
+  "number": 196,
+  "draft": false,
+  "user": {
+    "login": "spinlud",
+    "type": "User"
+  },
+  "author_association": "OWNER",
+  "head": {
+    "sha": "ce3cc20349a0261a3ec3b9a6709226d33a610945",
+    "ref": "feat/stability-hardening-117-176-181",
+    "repo": {
+      "full_name": "spinlud/py-linkedin-jobs-scraper"
+    }
+  },
+  "base": {
+    "sha": "f657a5bdf8564453e6c923c17faa6f676d3105af",
+    "ref": "master",
+    "repo": {
+      "full_name": "spinlud/py-linkedin-jobs-scraper"
+    }
+  }
+}

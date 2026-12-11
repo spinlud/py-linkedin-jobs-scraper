@@ -1,19 +1,47 @@
 name: release
 
+# Every push to master whose package version is above every `v*` tag is published to PyPI and
+# tagged. The risk gate decides; any other push does nothing.
+
 on:
   push:
-    tags: ['v*']
+    branches: [master]
 
 permissions: {}
 
+concurrency:
+  group: release
+  cancel-in-progress: false
+
 jobs:
+  decide:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      tag: ${{ steps.gate.outputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: false
+
+      - id: gate
+        run: python3 .claude/skills/risk-review/risk_gate.py release-tag --pyproject pyproject.toml
+
   publish:
+    needs: decide
+    if: ${{ needs.decide.outputs.tag != '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     environment: pypi
     permissions:
-      contents: read
+      contents: write
       id-token: write
+    env:
+      TAG: ${{ needs.decide.outputs.tag }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -28,3 +56,12 @@ jobs:
       - run: uv build
 
       - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        # A re-run after a publish whose tagging failed skips the uploaded files and tags.
+        with:
+          skip-existing: true
+
+      # Tagged after publishing, so a tag always names a version that is on PyPI.
+      - name: Tag the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api "repos/$GITHUB_REPOSITORY/git/refs" -f "ref=refs/tags/$TAG" -f "sha=$GITHUB_SHA"
