@@ -25,6 +25,7 @@ from risk_gate import (
     parse_verdict,
     plan,
     read_version,
+    release_tag,
     version_problem,
 )
 
@@ -338,3 +339,22 @@ def test_a_high_risk_record_without_a_review_is_not_reused() -> None:
     planned = plan(pull(205), files(205), record, 'fp-a')
     assert planned.reuse is None
     assert planned.run_judge
+
+
+# Release
+
+
+@pytest.mark.parametrize(
+    ('version', 'tags', 'expected'),
+    [
+        ('10.0.4', ['v10.0.2', 'v10.0.3', 'v9.9.9'], 'v10.0.4'),
+        ('10.0.3', ['v10.0.2', 'v10.0.3', 'v9.9.9'], None),
+        ('10.0.3', ['v9.10.0', 'v10.0.3', 'v10.0.10-rc1'], None),
+        ('10.0.10', ['v10.0.9', 'v10.0.3'], 'v10.0.10'),
+        ('1.0.0', [], 'v1.0.0'),
+    ],
+)
+def test_release_tag_only_when_the_version_differs_from_the_latest_tag(
+    version: str, tags: list[str], expected: str | None
+) -> None:
+    assert release_tag(version, tags) == expected

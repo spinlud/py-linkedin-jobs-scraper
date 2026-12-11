@@ -5,15 +5,17 @@
 ## Every change
 
 - Work on a branch and open a PR. `npm run check` must pass first; `npm run fix` applies the safe fixes. `npm run hooks`, once per clone, makes every commit run the check.
-- A behaviour change comes with a test that fails without it, and with a CHANGELOG line when users can see it.
+- A behaviour change comes with a test that fails without it.
+- A PR that users can see carries its release: the version bump in `pyproject.toml` (`uv version --bump major|minor|patch`, which also updates `uv.lock`) and its CHANGELOG line. Merging it publishes to PyPI. The bump follows the risk-review skill; docs, tests, CI and agent config carry none.
+- Design with the `codebase-design` vocabulary. If a change needs a new module, seam or public parameter that its spec or issue does not name, stop and say so instead of adding it.
 - A suppressed rule carries its reason: `# ruff: ignore[CODE] reason` on its own line above the statement for ruff, `# type: ignore[code]  # reason` at the end of the line for mypy.
 - Comments are in English and describe the code as it is now. Why it changed goes in the commit message.
 - A new filter also goes in the CLI and the README; a new `EventData` field in the README and `tests/shared.py`.
 
 ## Only when the user asks
 
-- Run anything that reaches LinkedIn.
-- Push a `v*` tag, run `npm run release`, approve a deployment, or edit the master ruleset or the `pypi` environment. A `v*` tag starts a release to PyPI.
+- Push or delete a `v*` tag, yank a release, or approve a PR.
+- Edit the rulesets, the `pypi` environment or the repo settings.
 
 ## Working with LinkedIn
 
@@ -27,16 +29,20 @@ Most of these fail silently or cost the account, and offline tests stay green.
 
 ## Live runs
 
-`npm run test:e2e` uses the signed-in profile (`LI_CHROME_USER_DATA_DIR=~/.lijs/chrome-profile`). One browser at a time: Chrome locks a profile. Each search changes the account's remembered location, so finish with one search on its usual location. A failure usually means LinkedIn changed its page.
+Live runs use the signed-in test profile (`LI_CHROME_USER_DATA_DIR=~/.lijs/chrome-profile`), one at a time: Chrome locks a profile. A failure usually means LinkedIn changed its page.
 
-## Review
+- **Live checks.** Run a scoped one whenever a change needs it, during development too: one query and a handful of jobs through the CLI. A PR that touches LinkedIn-facing code (selectors, page scripts, navigation, session) has a "Live check" section with the command and what it showed.
+- **Before a releasing PR merges,** `npm run test:e2e:live` runs the full suite on the PR head and sets `e2e/live`.
 
-Before opening a PR that changes code, review the diff against `origin/master` in a fresh context (Claude Code: `/code-review`). Findings advise: fix the real ones and say in the PR why the others stay. One round is enough.
+## Review and merge
 
-1. Does a test fail without this change?
-2. Does it rebuild something this package, the standard library or Patchright already has?
-3. Is each new class, parameter or layer needed by code that exists today?
-4. Can an error be swallowed, or turned into an empty value that looks like an answer?
-5. Do the comments, README and CHANGELOG match the code as it is now?
+`master` requires `ci`, `review`, `review/neon` and `e2e/live`, an up-to-date branch, and the maintainer's approval for code-owned files (`.github/CODEOWNERS`). The `review` check judges the risk tier and the bump in CI with the risk-review skill read from `master`; a high-risk PR also gets an Opus review and waits for the maintainer.
 
-After opening a PR, wait for the `CodeRabbit` check, then read its review and line comments (`gh api --paginate repos/{owner}/{repo}/pulls/<n>/reviews` and `.../comments`). Treat them like the findings above: verify each against the code, fix the real ones with a test that fails without the fix, and reply in its thread with the verdict and the commit. Later pushes are not reviewed; ask with `@coderabbitai review` only when a fix is large.
+1. Open the PR ready for review, then run `npm run review`: Gemini 4 Neon reviews it and sets `review/neon`.
+2. Fix each blocking finding, from Neon or from the `review` check, or say in the PR why it does not apply, then run `npm run review` again. After 5 rounds the PR goes to the maintainer.
+3. A PR whose version changed runs `npm run test:e2e:live`.
+4. Enable auto-merge (`gh pr merge --auto --merge`). Bring the branch up to date when master moves; the gate reuses the reviews, the live run and the approval while the PR's own changes are the same.
+
+A fork PR: the maintainer reads it before you run its code live, post its statuses, or enable auto-merge.
+
+A bad release is undone by a revert PR that ships as the next patch. The PR that fixes an escaped bug adds a test that fails without the fix, and a rubric line in the risk-review skill when the original PR should have gone to the maintainer.

@@ -15,6 +15,7 @@ Usage (each JSON argument is a file holding `gh api` output):
   risk_gate.py neon-result --agy-output A --fingerprint FP --round N --head SHA --comment-out O
   risk_gate.py e2e-reuse --statuses S --fingerprint FP
   risk_gate.py e2e-result --junit J --fingerprint FP
+  risk_gate.py release-tag --pyproject P   (tags read from `git tag --list 'v*'`)
 """
 
 from __future__ import annotations
@@ -169,6 +170,20 @@ def version_problem(master: str | None, pr: str | None, bump: Bump) -> str | Non
     if pr == expected:
         return None
     return f'version is {pr}, expected {expected} ({bump} bump on master {master})'
+
+
+def release_tag(version: str, tags: Sequence[str]) -> str | None:
+    """The `v*` tag to publish `version` under, or None when it equals the latest `v*` tag.
+
+    Latest means highest MAJOR.MINOR.PATCH; tags of another shape are ignored.
+    """
+    released = [
+        tuple(int(part) for part in match.groups())
+        for tag in tags
+        if (match := _SEMVER.match(tag.removeprefix('v')))
+    ]
+    latest = '.'.join(str(part) for part in max(released)) if released else None
+    return None if version == latest else f'v{version}'
 
 
 # The judge's and the reviewer's structured output
@@ -734,6 +749,16 @@ def _e2e_result_command(args: argparse.Namespace) -> int:
     return 0
 
 
+def _release_tag_command(args: argparse.Namespace) -> int:
+    version = read_version(Path(args.pyproject).read_text())
+    if version is None:
+        sys.stderr.write(f'no [project] version in {args.pyproject}\n')
+        return 1
+    tag = release_tag(version, _git('tag', '--list', 'v*').split())
+    _output(tag=tag or '')
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split('\n', 1)[0] if __doc__ else None)
     commands = parser.add_subparsers(required=True)
@@ -773,6 +798,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     e2e.set_defaults(handler=_e2e_result_command)
     for option in ('--junit', '--fingerprint'):
         e2e.add_argument(option, required=True)
+    release = commands.add_parser('release-tag')
+    release.set_defaults(handler=_release_tag_command)
+    release.add_argument('--pyproject', required=True)
     args = parser.parse_args(argv)
     handler = args.handler
     if not callable(handler):

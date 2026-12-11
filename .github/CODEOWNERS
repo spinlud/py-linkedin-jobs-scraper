@@ -1,0 +1,11 @@
+# Changes to these files wait for the maintainer, whatever the risk tier. `pyproject.toml` and
+# `uv.lock` stay unowned so that version bumps remain agent-mergeable.
+/.github/ @spinlud
+/.claude/ @spinlud
+/.agents/ @spinlud
+/.githooks/ @spinlud
+/AGENTS.md @spinlud
+/CLAUDE.md @spinlud
+/docs/adr/ @spinlud
+/package.json @spinlud
+/.coderabbit.yaml @spinlud
