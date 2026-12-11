@@ -14,7 +14,9 @@
     "test:browser": "uv run --locked pytest tests/browser",
     "test:e2e:programmatic": "uv run pytest tests/test_programmatic.py --capture=no --log-cli-level=DEBUG",
     "test:e2e:cli": "uv run pytest tests/test_cli.py --capture=no --log-cli-level=DEBUG",
-    "test:e2e": "uv run pytest tests/test_programmatic.py tests/test_cli.py --capture=no --log-cli-level=DEBUG"
+    "test:e2e": "uv run pytest tests/test_programmatic.py tests/test_cli.py --capture=no --log-cli-level=DEBUG",
+    "review": "bash .claude/skills/risk-review/review.sh",
+    "test:e2e:live": "bash .claude/skills/risk-review/e2e.sh"
   },
   "author": "",
   "license": "MIT"
