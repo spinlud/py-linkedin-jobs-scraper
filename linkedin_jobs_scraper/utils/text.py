@@ -27,3 +27,8 @@ def clean_applicant_count(text: str) -> str:
         return normalize_spaces(match.group(0)).strip()
 
     return ''
+
+
+def first_word(text: str) -> str:
+    """The first whitespace-separated word of `text`."""
+    return text.split(' ')[1]
