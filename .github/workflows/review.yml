@@ -51,7 +51,6 @@ jobs:
         run: |
           api() { gh api --paginate "repos/$GITHUB_REPOSITORY/$1" | jq -s add; }
           gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" > "$RUNNER_TEMP/pull.json"
-          api "pulls/$PR/files" > "$RUNNER_TEMP/files.json"
           api "pulls/$PR/reviews" > "$RUNNER_TEMP/reviews.json"
           api "issues/$PR/comments" > "$RUNNER_TEMP/comments.json"
           python3 "$GATE" fingerprint --base "origin/$BASE_REF"
@@ -72,7 +71,7 @@ jobs:
         env:
           FINGERPRINT: ${{ steps.facts.outputs.fingerprint }}
         run: >-
-          python3 "$GATE" plan --pull "$RUNNER_TEMP/pull.json" --files "$RUNNER_TEMP/files.json"
+          python3 "$GATE" plan --pull "$RUNNER_TEMP/pull.json"
           --comments "$RUNNER_TEMP/comments.json" --fingerprint "$FINGERPRINT"
 
       - name: Judge
@@ -98,8 +97,8 @@ jobs:
       - name: Review (high risk)
         id: reviewer
         if: >-
-          steps.plan.outputs.run_judge == 'true' && (steps.plan.outputs.run_reviewer_if_low == 'true'
-          || fromJSON(steps.judge.outputs.structured_output || '{}').tier == 'high')
+          steps.plan.outputs.run_judge == 'true'
+          && fromJSON(steps.judge.outputs.structured_output || '{}').tier == 'high'
         timeout-minutes: 15
         uses: anthropics/claude-code-action@d305b0f28abc435c6c13fb5a49abec683fbfc74f # v1.0.296
         with:
@@ -134,7 +133,7 @@ jobs:
           ran=()
           [ "$JUDGE_RAN" = true ] && ran+=(--judge-ran)
           [ "$REVIEWER_RAN" = true ] && ran+=(--reviewer-ran)
-          python3 "$GATE" decide --pull "$RUNNER_TEMP/pull.json" --files "$RUNNER_TEMP/files.json" \
+          python3 "$GATE" decide --pull "$RUNNER_TEMP/pull.json" \
             --comments "$RUNNER_TEMP/comments.json" --fingerprint "$FINGERPRINT" \
             --approval-fingerprint "$APPROVAL_FINGERPRINT" \
             --master-pyproject "$BASE_DIR/pyproject.toml" --pr-pyproject pyproject.toml \

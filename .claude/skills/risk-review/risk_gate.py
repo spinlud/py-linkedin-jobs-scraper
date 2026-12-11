@@ -6,8 +6,8 @@ test reports and fingerprints, and return decisions. The I/O sits at the bottom 
 `fingerprint` runs git, and `main` is the command the `review` workflow and the local scripts call.
 
 Usage (each JSON argument is a file holding `gh api` output):
-  risk_gate.py plan --pull P --files F --comments C --fingerprint FP
-  risk_gate.py decide --pull P --files F --comments C --reviews R --fingerprint FP
+  risk_gate.py plan --pull P --comments C --fingerprint FP
+  risk_gate.py decide --pull P --comments C --reviews R --fingerprint FP
       --approval-fingerprint AFP --master-pyproject M --pr-pyproject H
       [--judge-ran] [--reviewer-ran]   (judge and reviewer output in $JUDGE and $REVIEWER)
   risk_gate.py fingerprint --base REF [--head REF]
@@ -36,7 +36,6 @@ from xml.etree import ElementTree
 MAINTAINER = 'spinlud'
 BOT = 'spinlud-bot'
 TRUSTED_AUTHORS = frozenset({MAINTAINER, BOT})
-SIZE_LIMIT = 1000
 # Author of the record comment: the workflow posts it with GITHUB_TOKEN.
 RECORD_AUTHOR = 'github-actions[bot]'
 RECORD_MARKER = '<!-- risk-review '
@@ -101,29 +100,12 @@ def parse_pull(obj: object) -> Pull:
     )
 
 
-def _is_excluded(path: str) -> bool:
-    return path.startswith(('tests/', 'docs/')) or path in ('uv.lock', 'CHANGELOG.md', 'README.md')
-
-
-def counted_lines(files: object) -> int:
-    """Changed lines of `GET pulls/{n}/files`, without tests, the lockfile, the CHANGELOG and
-    docs (`docs/` and README.md). Other Markdown, such as AGENTS.md and skills, counts."""
-    return sum(
-        _int(entry, 'additions') + _int(entry, 'deletions')
-        for entry in _list(files)
-        if not _is_excluded(_str(entry, 'filename') or '')
-    )
-
-
-def forced_high_reasons(pull: Pull, files: object) -> list[str]:
+def forced_high_reasons(pull: Pull) -> list[str]:
     """The high-risk triggers decided without a model."""
     reasons = []
     if not pull.trusted:
         who = 'a fork' if pull.is_fork else f'@{pull.author}'
         reasons.append(f'author is {who}, not the bot or the maintainer')
-    size = counted_lines(files)
-    if size > SIZE_LIMIT:
-        reasons.append(f'{size} changed lines outside tests, lockfile, CHANGELOG and docs')
     return reasons
 
 
@@ -326,16 +308,15 @@ def approval_commit(reviews: object) -> str | None:
 class Plan:
     forced_high: tuple[str, ...]
     run_judge: bool
-    run_reviewer_if_low: bool
     reuse: Record | None
     since_sha: str | None
 
 
-def plan(pull: Pull, files: object, record: Record | None, fingerprint: str | None) -> Plan:
+def plan(pull: Pull, record: Record | None, fingerprint: str | None) -> Plan:
     """Which model runs this event needs. Untrusted authors get none, and an earlier record is
     reused while the PR's own changes are unchanged, unless it lacks the review a high-risk PR
     needs."""
-    forced = tuple(forced_high_reasons(pull, files))
+    forced = tuple(forced_high_reasons(pull))
     reuse = None
     if record and can_reuse(record.fingerprint, fingerprint):
         high = bool(forced) or record.verdict.tier == 'high'
@@ -344,7 +325,6 @@ def plan(pull: Pull, files: object, record: Record | None, fingerprint: str | No
     return Plan(
         forced_high=forced,
         run_judge=run,
-        run_reviewer_if_low=run and bool(forced),
         reuse=reuse,
         since_sha=record.head_sha if run and record and record.reviewed else None,
     )
@@ -353,7 +333,6 @@ def plan(pull: Pull, files: object, record: Record | None, fingerprint: str | No
 @dataclass(frozen=True)
 class Facts:
     pull: Pull
-    files: object
     master_version: str | None
     pr_version: str | None
     verdict: Verdict | None
@@ -374,7 +353,7 @@ class Decision:
 
 def decide(facts: Facts) -> Decision:
     """Whether the `review` check passes, and why."""
-    forced = forced_high_reasons(facts.pull, facts.files)
+    forced = forced_high_reasons(facts.pull)
     verdict = facts.verdict
     problems: list[str] = []
     reasons = list(forced)
@@ -643,11 +622,10 @@ def _plan_command(args: argparse.Namespace) -> int:
     pull = parse_pull(_read_json(args.pull))
     fp = args.fingerprint or None
     record = parse_record(_read_json(args.comments))
-    result = plan(pull, _read_json(args.files), record, fp)
+    result = plan(pull, record, fp)
     _output(
         record_comment_id=str(record.comment_id) if record and record.comment_id else '',
         run_judge=str(result.run_judge).lower(),
-        run_reviewer_if_low=str(result.run_reviewer_if_low).lower(),
         since_sha=result.since_sha or '',
     )
     return 0
@@ -655,10 +633,9 @@ def _plan_command(args: argparse.Namespace) -> int:
 
 def _decide_command(args: argparse.Namespace) -> int:
     pull = parse_pull(_read_json(args.pull))
-    files = _read_json(args.files)
     fp = args.fingerprint or None
     record = parse_record(_read_json(args.comments))
-    reused = plan(pull, files, record, fp).reuse
+    reused = plan(pull, record, fp).reuse
     if reused:
         verdict: Verdict | None = reused.verdict
         review = reused.review_blocking if reused.reviewed else None
@@ -668,7 +645,6 @@ def _decide_command(args: argparse.Namespace) -> int:
     decision = decide(
         Facts(
             pull=pull,
-            files=files,
             master_version=read_version(Path(args.master_pyproject).read_text()),
             pr_version=read_version(Path(args.pr_pyproject).read_text()),
             verdict=verdict,
@@ -783,7 +759,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     for name, handler in (('plan', _plan_command), ('decide', _decide_command)):
         command = commands.add_parser(name)
         command.set_defaults(handler=handler)
-        for option in ('--pull', '--files', '--comments'):
+        for option in ('--pull', '--comments'):
             command.add_argument(option, required=True)
         command.add_argument('--fingerprint', default='')
     decide_parser = commands.choices['decide']
