@@ -173,7 +173,7 @@ class Selectors:
     job_cards = f'[role="button"][componentkey^="{JOB_CARD_KEY_PREFIX}"]'
     # The clickable cards of the results column, whatever key they carry
     result_cards = '[componentkey="SearchResultsMainContent"] div[role="button"]'
-    applyBtn = '[aria-label="Apply on company website"]'
+    applyBtn = '[aria-label="Apply on company website"], [data-testid="apply-company-website"]'
     globalAlertDismissBtn = 'button.artdeco-global-alert__dismiss'
     # The signed in navigation: its test id, its component, or a link it alone holds
     appShell = ', '.join(

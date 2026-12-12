@@ -3,6 +3,11 @@
 Notable releases of `linkedin-jobs-scraper` are recorded here, in the format of
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [10.0.4] - 2026-12-12
+
+### Fixed
+- Add fallback selector for the external company-website apply button.
+
 ## [10.0.3] - 2026-12-07
 
 ### Changed
