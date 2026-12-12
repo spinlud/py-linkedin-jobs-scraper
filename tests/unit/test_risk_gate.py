@@ -17,6 +17,7 @@ import pytest
 from risk_gate import (
     Bump,
     Facts,
+    ManifestFiles,
     Pull,
     Record,
     Verdict,
@@ -76,10 +77,7 @@ def facts(
     review_blocking: tuple[str, ...] | None = None,
     approval_fp: str | None = None,
     fp: str = 'fp-a',
-    base_pyproject: str | None = None,
-    pr_pyproject: str | None = None,
-    base_lock: str | None = None,
-    pr_lock: str | None = None,
+    manifests: ManifestFiles | None = None,
 ) -> Facts:
     return Facts(
         pull=pull(pr),
@@ -89,10 +87,7 @@ def facts(
         review_blocking=review_blocking,
         approval_fingerprint=approval_fp,
         fingerprint=fp,
-        base_pyproject=base_pyproject,
-        pr_pyproject=pr_pyproject,
-        base_lock=base_lock,
-        pr_lock=pr_lock,
+        manifests=manifests or ManifestFiles(),
     )
 
 
@@ -178,26 +173,16 @@ def test_only_version_bump_in_pyproject_and_uv_lock_does_not_force_high() -> Non
         'name = "linkedin-jobs-scraper"\nversion = "10.0.2"',
         'name = "linkedin-jobs-scraper"\nversion = "10.0.3"',
     )
+    manifests = ManifestFiles(
+        base_pyproject=SAMPLE_PYPROJECT,
+        pr_pyproject=pr_py,
+        base_lock=SAMPLE_UV_LOCK,
+        pr_lock=pr_lock,
+    )
     assert normalize_pyproject(SAMPLE_PYPROJECT) == normalize_pyproject(pr_py)
     assert normalize_uv_lock(SAMPLE_UV_LOCK) == normalize_uv_lock(pr_lock)
-    assert (
-        forced_high_reasons(
-            pull(205),
-            base_pyproject=SAMPLE_PYPROJECT,
-            pr_pyproject=pr_py,
-            base_lock=SAMPLE_UV_LOCK,
-            pr_lock=pr_lock,
-        )
-        == []
-    )
-    decision = decide(
-        facts(
-            base_pyproject=SAMPLE_PYPROJECT,
-            pr_pyproject=pr_py,
-            base_lock=SAMPLE_UV_LOCK,
-            pr_lock=pr_lock,
-        )
-    )
+    assert forced_high_reasons(pull(205), manifests) == []
+    decision = decide(facts(manifests=manifests))
     assert decision.tier == 'low'
     assert decision.passed
 
@@ -214,15 +199,15 @@ def test_only_version_bump_in_pyproject_and_uv_lock_does_not_force_high() -> Non
     ids=['dependency', 'mypy-strict', 'ruff-ignore', 'version-comment', 'missing-version'],
 )
 def test_non_version_pyproject_edit_deterministically_forces_high(mutated: str) -> None:
-    planned = plan(pull(205), None, 'fp-a', base_pyproject=SAMPLE_PYPROJECT, pr_pyproject=mutated)
+    manifests = ManifestFiles(base_pyproject=SAMPLE_PYPROJECT, pr_pyproject=mutated)
+    planned = plan(pull(205), None, 'fp-a', manifests=manifests)
     assert planned.forced_high
     assert planned.run_judge
 
     decision = decide(
         facts(
             verdict=LOW_PATCH,
-            base_pyproject=SAMPLE_PYPROJECT,
-            pr_pyproject=mutated,
+            manifests=manifests,
             review_blocking=(),
         )
     )
@@ -241,15 +226,15 @@ def test_non_version_pyproject_edit_deterministically_forces_high(mutated: str) 
     ids=['dep-version', 'lock-format-version', 'self-dependencies', 'deleted-lockfile'],
 )
 def test_non_version_uv_lock_edit_deterministically_forces_high(mutated: str | None) -> None:
-    planned = plan(pull(205), None, 'fp-a', base_lock=SAMPLE_UV_LOCK, pr_lock=mutated)
+    manifests = ManifestFiles(base_lock=SAMPLE_UV_LOCK, pr_lock=mutated)
+    planned = plan(pull(205), None, 'fp-a', manifests=manifests)
     assert planned.forced_high
     assert planned.run_judge
 
     decision = decide(
         facts(
             verdict=LOW_PATCH,
-            base_lock=SAMPLE_UV_LOCK,
-            pr_lock=mutated,
+            manifests=manifests,
             review_blocking=(),
         )
     )
@@ -905,17 +890,27 @@ def test_ci_record_serializes_and_parses_audit_metadata() -> None:
         model='opus',
         provider='anthropic',
         timestamp='2026-12-08T12:00:00Z',
+        reasons=('judge: low risk, patch bump. a fix with a failing-first test',),
     )
     rendered = render_record(record, '### Review: passed\n')
+    payload = json.loads(rendered[len('<!-- risk-review ') :].split(' -->', 1)[0])
+    assert payload['reasons'] == ['judge: low risk, patch bump. a fix with a failing-first test']
     parsed = parse_record([record_comment(rendered)])
     assert parsed == record
     assert parsed is not None
-    assert (parsed.round, parsed.model, parsed.provider, parsed.timestamp) == (
+    assert (parsed.round, parsed.model, parsed.provider, parsed.timestamp, parsed.reasons) == (
         3,
         'opus',
         'anthropic',
         '2026-12-08T12:00:00Z',
+        ('judge: low risk, patch bump. a fix with a failing-first test',),
     )
+
+
+def test_parse_record_defaults_missing_reasons_for_older_records() -> None:
+    parsed = parse_record([record_comment(RECORD_BODY)])
+    assert parsed is not None
+    assert parsed.reasons == ()
 
 
 def test_decide_cli_records_audit_metadata_and_increments_round(
@@ -962,11 +957,66 @@ def test_decide_cli_records_audit_metadata_and_increments_round(
     assert rc == 0
     saved = parse_record([record_comment(record_out.read_text())])
     assert saved is not None
-    assert (saved.round, saved.model, saved.provider, saved.timestamp) == (
+    assert (saved.round, saved.model, saved.provider, saved.timestamp, saved.reasons) == (
         2,
         'opus',
         'anthropic',
         '2026-12-08T12:30:00Z',
+        ('judge: low risk, patch bump. fix',),
+    )
+
+
+def test_decide_cli_updates_reasons_in_hidden_record_on_maintainer_override_reuse(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    prior = Record(
+        'fp-a',
+        'sha-1',
+        HIGH_MAJOR,
+        reviewed=True,
+        review_blocking=('leaks a token',),
+        round=1,
+        model='opus',
+        provider='anthropic',
+        timestamp='2026-12-08T12:00:00Z',
+        reasons=('judge: high risk, major bump. removes chrome_options',),
+    )
+    comments = tmp_path / 'comments.json'
+    comments.write_text(json.dumps([record_comment(render_record(prior, '### Review: failed\n'))]))
+    master_py = tmp_path / 'master.toml'
+    pr_py = tmp_path / 'pr.toml'
+    master_py.write_text('[project]\nname = "linkedin-jobs-scraper"\nversion = "10.0.2"\n')
+    pr_py.write_text('[project]\nname = "linkedin-jobs-scraper"\nversion = "11.0.0"\n')
+    record_out = tmp_path / 'record.md'
+    out = tmp_path / 'out'
+    monkeypatch.setenv('GITHUB_OUTPUT', str(out))
+
+    rc = main(
+        [
+            'decide',
+            '--pull',
+            str(FIXTURES / 'pr-205-pull.json'),
+            '--comments',
+            str(comments),
+            '--fingerprint',
+            'fp-a',
+            '--approval-fingerprint',
+            'fp-a',
+            '--master-pyproject',
+            str(master_py),
+            '--pr-pyproject',
+            str(pr_py),
+            '--record-out',
+            str(record_out),
+        ]
+    )
+    assert rc == 0
+    saved = parse_record([record_comment(record_out.read_text())])
+    assert saved is not None
+    assert saved.round == 1
+    assert saved.reasons == (
+        'judge: high risk, major bump. removes chrome_options',
+        'overridden by maintainer approval: review: leaks a token',
     )
 
 

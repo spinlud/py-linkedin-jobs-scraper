@@ -9,7 +9,7 @@ source "$(dirname "$0")/common.sh"
 
 [ -z "$(git status --porcelain)" ] || die 'the working tree has changes: the tested commit must be the PR head'
 
-git -c core.quotepath=false diff --name-only "$(git merge-base "origin/$base" HEAD)" HEAD > "$tmp/changed-files.txt"
+git -c core.quotepath=false diff --name-only --no-renames "$(git merge-base "origin/$base" HEAD)" HEAD > "$tmp/changed-files.txt"
 gate e2e-required --changed-files "$tmp/changed-files.txt"
 if [ "$(val required)" = false ]; then
   post_status e2e/live success 'no runtime or live-e2e changes, live suite not required'
