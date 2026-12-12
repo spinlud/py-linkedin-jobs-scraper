@@ -48,3 +48,4 @@ Live runs use the signed-in test profile (`LI_CHROME_USER_DATA_DIR=~/.lijs/chrom
 A fork PR: the maintainer reads it before you run its code live, post its statuses, or enable auto-merge.
 
 A bad release is undone by a revert PR that ships as the next patch. The PR that fixes an escaped bug adds a test that fails without the fix, and a rubric line in `.claude/skills/risk-review/SKILL.md` when the original PR should have gone to the maintainer.
+
