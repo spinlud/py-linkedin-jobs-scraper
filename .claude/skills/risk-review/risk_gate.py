@@ -1,20 +1,25 @@
 """Risk gate: turns facts about a PR into the verdict of the `review` check and of the statuses
-posted locally, `review/neon` (`review.sh`) and `e2e/live` (`e2e.sh`).
+posted locally, `review/peer` (`review.sh`) and `e2e/live` (`e2e.sh`).
 
 The decision functions are pure: they take `gh api` JSON, the models' structured output, versions,
 test reports and fingerprints, and return decisions. The I/O sits at the bottom of the file:
 `fingerprint` runs git, and `main` is the command the `review` workflow and the local scripts call.
 
 Usage (each JSON argument is a file holding `gh api` output):
-  risk_gate.py plan --pull P --comments C --fingerprint FP
-  risk_gate.py decide --pull P --comments C --reviews R --fingerprint FP
-      --approval-fingerprint AFP --master-pyproject M --pr-pyproject H
-      [--judge-ran] [--reviewer-ran]   (judge and reviewer output in $JUDGE and $REVIEWER)
+  risk_gate.py plan --pull P --comments C [--fingerprint FP]
+      [--base-pyproject BP] [--pr-pyproject HP] [--base-lock BL] [--pr-lock HL]
+  risk_gate.py decide --pull P --comments C --master-pyproject M --pr-pyproject H --record-out O
+      [--fingerprint FP] [--approval-fingerprint AFP]
+      [--base-pyproject BP] [--base-lock BL] [--pr-lock HL]
+      [--judge-ran] [--reviewer-ran] [--model M] [--provider P] [--timestamp TS]
+      (judge and reviewer output in $JUDGE and $REVIEWER)
+  risk_gate.py approval-commit --reviews R
   risk_gate.py fingerprint --base REF [--head REF]
-  risk_gate.py neon-plan --comments C --fingerprint FP
-  risk_gate.py neon-result --agy-output A --fingerprint FP --round N --head SHA --comment-out O
-  risk_gate.py e2e-reuse --statuses S --fingerprint FP
-  risk_gate.py e2e-required --base-pyproject B --pr-pyproject H
+  risk_gate.py peer-plan --comments C [--fingerprint FP]
+  risk_gate.py peer-result --agy-output A --fingerprint FP --round N --head SHA --comment-out O
+      [--model M] [--provider P] [--timestamp TS]
+  risk_gate.py e2e-reuse --statuses S [--fingerprint FP]
+  risk_gate.py e2e-required --changed-files F
   risk_gate.py e2e-result --junit J --fingerprint FP
   risk_gate.py release-tag --pyproject P   (tags read from `git tag --list 'v*'`)
 """
@@ -22,23 +27,30 @@ Usage (each JSON argument is a file holding `gh api` output):
 from __future__ import annotations
 
 import argparse
+import difflib
 import json
 import os
 import re
 import subprocess
 import sys
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal
 from xml.etree import ElementTree
 
 MAINTAINER = 'spinlud'
 BOT = 'spinlud-bot'
+PACKAGE_NAME = 'linkedin-jobs-scraper'
 TRUSTED_AUTHORS = frozenset({MAINTAINER, BOT})
 # Author of the record comment: the workflow posts it with GITHUB_TOKEN.
 RECORD_AUTHOR = 'github-actions[bot]'
 RECORD_MARKER = '<!-- risk-review '
+DEFAULT_CI_MODEL = 'opus'
+DEFAULT_CI_PROVIDER = 'anthropic'
+DEFAULT_PEER_MODEL = 'gemini-4-neon-high'
+DEFAULT_PEER_PROVIDER = 'agy'
 
 Tier = Literal['low', 'high']
 Bump = Literal['major', 'minor', 'patch', 'none']
@@ -100,12 +112,140 @@ def parse_pull(obj: object) -> Pull:
     )
 
 
-def forced_high_reasons(pull: Pull) -> list[str]:
+_PROJECT_TABLE = re.compile(r'^\s*\[project\]\s*(?:#.*)?$')
+_PACKAGE_TABLE = re.compile(r'^\s*\[\[package\]\]\s*(?:#.*)?$')
+_ANY_TABLE = re.compile(r'^\s*\[')
+_EXACT_VERSION_LINE = re.compile(r'^version\s*=\s*"[^"]*"$')
+_VERSION_SENTINEL = 'version = "<VERSION>"'
+_CHANGELOG_SENTINEL = '## [<VERSION>]'
+
+
+def _split_eol(line: str) -> tuple[str, str]:
+    content = line.rstrip('\r\n')
+    return content, line[len(content) :]
+
+
+def _toggle_multiline(content: str, quote: str | None) -> str | None:
+    """Tracks TOML triple-quoted multiline strings across lines."""
+    i = 0
+    while i < len(content):
+        if quote is None:
+            if content[i] == '#':
+                break
+            for delim in ('"""', "'''"):
+                if content.startswith(delim, i):
+                    quote = delim
+                    i += 3
+                    break
+            else:
+                i += 1
+        elif content.startswith(quote, i):
+            quote = None
+            i += 3
+        else:
+            i += 2 if quote == '"""' and content[i] == '\\' else 1
+    return quote
+
+
+def normalize_pyproject(text: str) -> str:
+    """Replaces only the first `[project].version` assignment with a fixed sentinel."""
+    out: list[str] = []
+    in_project = False
+    replaced = False
+    multiline: str | None = None
+    for line in text.splitlines(keepends=True):
+        content, eol = _split_eol(line)
+        if multiline is None:
+            if _PROJECT_TABLE.match(content):
+                in_project = True
+            elif _ANY_TABLE.match(content):
+                in_project = False
+            elif in_project and not replaced and _EXACT_VERSION_LINE.match(content):
+                out.append(f'{_VERSION_SENTINEL}{eol}')
+                replaced = True
+                continue
+        out.append(line)
+        multiline = _toggle_multiline(content, multiline)
+    return ''.join(out)
+
+
+def _normalize_lock_block(block: list[str], package_name: str) -> tuple[list[str], bool]:
+    if not block or not _PACKAGE_TABLE.match(_split_eol(block[0])[0]):
+        return block, False
+    name_line = f'name = "{package_name}"'
+    if not any(_split_eol(line)[0] == name_line for line in block[1:]):
+        return block, False
+    out = [block[0]]
+    replaced = False
+    for line in block[1:]:
+        content, eol = _split_eol(line)
+        if not replaced and _EXACT_VERSION_LINE.match(content):
+            out.append(f'{_VERSION_SENTINEL}{eol}')
+            replaced = True
+        else:
+            out.append(line)
+    return out, replaced
+
+
+def normalize_uv_lock(text: str, package_name: str = PACKAGE_NAME) -> str:
+    """Replaces only this package's own `version` line inside its `[[package]]` stanza."""
+    blocks: list[list[str]] = []
+    current: list[str] = []
+    for line in text.splitlines(keepends=True):
+        if _ANY_TABLE.match(_split_eol(line)[0]) and current:
+            blocks.append(current)
+            current = []
+        current.append(line)
+    if current:
+        blocks.append(current)
+
+    out: list[str] = []
+    replaced = False
+    for block in blocks:
+        normalized = block
+        if not replaced:
+            normalized, replaced = _normalize_lock_block(block, package_name)
+        out.extend(normalized)
+    return ''.join(out)
+
+
+def manifest_change_reasons(
+    base_pyproject: str | None = None,
+    pr_pyproject: str | None = None,
+    base_lock: str | None = None,
+    pr_lock: str | None = None,
+) -> list[str]:
+    """Deterministic high-risk triggers for non-version edits to pyproject.toml or uv.lock."""
+    reasons: list[str] = []
+    if (base_pyproject is not None or pr_pyproject is not None) and (
+        base_pyproject is None
+        or pr_pyproject is None
+        or normalize_pyproject(base_pyproject) != normalize_pyproject(pr_pyproject)
+    ):
+        reasons.append('pyproject.toml changed outside [project].version')
+    if (base_lock is not None or pr_lock is not None) and (
+        base_lock is None
+        or pr_lock is None
+        or normalize_uv_lock(base_lock) != normalize_uv_lock(pr_lock)
+    ):
+        reasons.append(f'uv.lock changed outside {PACKAGE_NAME} version')
+    return reasons
+
+
+def forced_high_reasons(
+    pull: Pull,
+    *,
+    base_pyproject: str | None = None,
+    pr_pyproject: str | None = None,
+    base_lock: str | None = None,
+    pr_lock: str | None = None,
+) -> list[str]:
     """The high-risk triggers decided without a model."""
-    reasons = []
+    reasons: list[str] = []
     if not pull.trusted:
         who = 'a fork' if pull.is_fork else f'@{pull.author}'
         reasons.append(f'author is {who}, not the bot or the maintainer')
+    reasons.extend(manifest_change_reasons(base_pyproject, pr_pyproject, base_lock, pr_lock))
     return reasons
 
 
@@ -168,11 +308,38 @@ def release_tag(version: str, tags: Sequence[str]) -> str | None:
     return f'v{version}' if above else None
 
 
-def e2e_required(base_pyproject: str, pr_pyproject: str) -> bool:
-    """Whether `e2e/live` needs a live run: only a PR whose version changed releases. An
-    unreadable version requires it."""
-    base, pr = read_version(base_pyproject), read_version(pr_pyproject)
-    return base is None or pr is None or base != pr
+E2E_SKIP_PREFIXES: tuple[str, ...] = (
+    'docs/',
+    'tests/unit/',
+    'tests/browser/',
+    'tests/manual/',
+    'examples/',
+    '.github/',
+    '.claude/',
+    '.agents/',
+    '.githooks/',
+)
+E2E_SKIP_FILES: frozenset[str] = frozenset(
+    {
+        'AGENTS.md',
+        'CLAUDE.md',
+        'README.md',
+        'CHANGELOG.md',
+        '.coderabbit.yaml',
+    }
+)
+
+
+def _is_e2e_skip_path(path: str) -> bool:
+    if not path or '..' in path.split('/'):
+        return False
+    return path in E2E_SKIP_FILES or path.startswith(E2E_SKIP_PREFIXES)
+
+
+def e2e_required(changed_paths: Sequence[str]) -> bool:
+    """Whether `e2e/live` needs a live run: skipped only when every changed path falls inside the
+    non-runtime, non-packaging, non-live-e2e allowlist."""
+    return any(not _is_e2e_skip_path(path) for path in changed_paths)
 
 
 # The judge's and the reviewer's structured output
@@ -242,6 +409,10 @@ class Record:
     reviewed: bool = False
     review_blocking: tuple[str, ...] = ()
     comment_id: int | None = field(default=None, compare=False)
+    round: int = 1
+    model: str = ''
+    provider: str = ''
+    timestamp: str = ''
 
 
 def parse_record(comments: object) -> Record | None:
@@ -261,6 +432,7 @@ def parse_record(comments: object) -> Record | None:
         review_blocking = _strings(_get(obj, 'review_blocking'))
         if verdict is None or fp is None or head is None or review_blocking is None:
             continue
+        round_num = _int(obj, 'round')
         found = Record(
             fp,
             head,
@@ -268,6 +440,10 @@ def parse_record(comments: object) -> Record | None:
             _get(obj, 'reviewed') is True,
             review_blocking,
             _int(comment, 'id') or None,
+            round=max(round_num, 1),
+            model=_str(obj, 'model') or '',
+            provider=_str(obj, 'provider') or '',
+            timestamp=_str(obj, 'timestamp') or '',
         )
     return found
 
@@ -312,13 +488,30 @@ class Plan:
     since_sha: str | None
 
 
-def plan(pull: Pull, record: Record | None, fingerprint: str | None) -> Plan:
+def plan(
+    pull: Pull,
+    record: Record | None,
+    fingerprint: str | None,
+    *,
+    base_pyproject: str | None = None,
+    pr_pyproject: str | None = None,
+    base_lock: str | None = None,
+    pr_lock: str | None = None,
+) -> Plan:
     """Which model runs this event needs. Untrusted authors get none, and an earlier record is
     reused while the PR's own changes are unchanged, unless it lacks the review a high-risk PR
-    needs."""
-    forced = tuple(forced_high_reasons(pull))
+    needs or has open judge blocking findings (for example a missing PR description section)."""
+    forced = tuple(
+        forced_high_reasons(
+            pull,
+            base_pyproject=base_pyproject,
+            pr_pyproject=pr_pyproject,
+            base_lock=base_lock,
+            pr_lock=pr_lock,
+        )
+    )
     reuse = None
-    if record and can_reuse(record.fingerprint, fingerprint):
+    if record and can_reuse(record.fingerprint, fingerprint) and not record.verdict.blocking:
         high = bool(forced) or record.verdict.tier == 'high'
         reuse = record if record.reviewed or not high else None
     run = pull.trusted and reuse is None
@@ -340,6 +533,10 @@ class Facts:
     review_blocking: tuple[str, ...] | None
     approval_fingerprint: str | None
     fingerprint: str | None
+    base_pyproject: str | None = None
+    pr_pyproject: str | None = None
+    base_lock: str | None = None
+    pr_lock: str | None = None
 
 
 @dataclass(frozen=True)
@@ -349,20 +546,40 @@ class Decision:
     bump: Bump | None
     reasons: tuple[str, ...]
     problems: tuple[str, ...]
+    peer_override: bool = False
+
+
+def _apply_override(
+    overridable: Sequence[str],
+    approved: bool,
+    reasons: list[str],
+    problems: list[str],
+) -> None:
+    if approved:
+        reasons.extend(f'overridden by maintainer approval: {item}' for item in overridable)
+    else:
+        problems.extend(overridable)
 
 
 def decide(facts: Facts) -> Decision:
     """Whether the `review` check passes, and why."""
-    forced = forced_high_reasons(facts.pull)
+    forced = forced_high_reasons(
+        facts.pull,
+        base_pyproject=facts.base_pyproject,
+        pr_pyproject=facts.pr_pyproject,
+        base_lock=facts.base_lock,
+        pr_lock=facts.pr_lock,
+    )
     verdict = facts.verdict
     problems: list[str] = []
+    overridable: list[str] = []
     reasons = list(forced)
     if verdict is not None:
         reasons.append(f'judge: {verdict.tier} risk, {verdict.bump} bump. {verdict.reason}')
-        problems.extend(f'judge: {finding}' for finding in verdict.blocking)
+        overridable.extend(f'judge: {finding}' for finding in verdict.blocking)
         problem = version_problem(facts.master_version, facts.pr_version, verdict.bump)
         if problem:
-            problems.append(problem)
+            overridable.append(problem)
     elif facts.pull.trusted:
         problems.append('the judge gave no verdict')
     tier: Tier = 'high' if forced or (verdict and verdict.tier == 'high') else 'low'
@@ -373,19 +590,22 @@ def decide(facts: Facts) -> Decision:
             if facts.review_blocking is None:
                 problems.append('the high-risk review gave no result')
             else:
-                problems.extend(f'review: {finding}' for finding in facts.review_blocking)
+                overridable.extend(f'review: {finding}' for finding in facts.review_blocking)
         if not approved:
             problems.append(
                 'high risk: waiting for the maintainer to approve these changes'
                 if facts.approval_fingerprint is None
                 else 'high risk: the maintainer approved different changes'
             )
+    _apply_override(overridable, approved, reasons, problems)
+    passed = not problems
     return Decision(
-        passed=not problems,
+        passed=passed,
         tier=tier,
         bump=verdict.bump if verdict else None,
         reasons=tuple(reasons),
         problems=tuple(problems),
+        peer_override=approved and passed,
     )
 
 
@@ -417,13 +637,18 @@ def render_record(record: Record, summary: str) -> str:
         },
         'reviewed': record.reviewed,
         'review_blocking': list(record.review_blocking),
+        'round': record.round,
+        'model': record.model,
+        'provider': record.provider,
+        'timestamp': record.timestamp,
     }
     return f'{RECORD_MARKER}{json.dumps(payload)} -->\n{summary}'
 
 
-# The local Neon review (`review/neon`) and the live e2e run (`e2e/live`)
+# The local peer review (`review/peer`) and the live e2e run (`e2e/live`)
 
-NEON_MARKER = '<!-- neon-review '
+PEER_MARKER = '<!-- peer-review '
+LEGACY_PEER_MARKER = '<!-- neon-review '
 ROUND_CAP = 5
 STATUS_LIMIT = 140
 StatusState = Literal['success', 'failure']
@@ -446,47 +671,92 @@ def parse_agy_review(text: str | None) -> tuple[tuple[str, ...], tuple[str, ...]
 
 
 @dataclass(frozen=True)
-class NeonRecord:
-    """What Neon found in round `round`, on the changes with fingerprint `fingerprint`."""
+class PeerRecord:
+    """What the peer reviewer found in round `round`, on the changes with `fingerprint`."""
 
     fingerprint: str
     head_sha: str
     round: int
     blocking: tuple[str, ...]
+    suggestions: tuple[str, ...] = ()
+    model: str = ''
+    provider: str = ''
+    timestamp: str = ''
     url: str | None = field(default=None, compare=False)
 
 
-def parse_neon_record(comments: object) -> NeonRecord | None:
-    """The latest Neon record in `GET issues/{n}/comments`, posted by the bot or the maintainer."""
-    found = None
+def _strip_peer_marker(body: str) -> str | None:
+    for marker in (PEER_MARKER, LEGACY_PEER_MARKER):
+        if body.startswith(marker):
+            return body[len(marker) :].split(' -->', 1)[0]
+    return None
+
+
+def parse_peer_records(comments: object) -> list[PeerRecord]:
+    """All peer-review records in `GET issues/{n}/comments`, posted by the bot or the maintainer.
+
+    Accepts both `<!-- peer-review ... -->` and legacy `<!-- neon-review ... -->` records.
+    """
+    records: list[PeerRecord] = []
     for comment in _list(comments):
-        body = _str(comment, 'body') or ''
-        if _str(comment, 'user', 'login') not in TRUSTED_AUTHORS or not body.startswith(
-            NEON_MARKER
-        ):
+        if _str(comment, 'user', 'login') not in TRUSTED_AUTHORS:
+            continue
+        payload = _strip_peer_marker(_str(comment, 'body') or '')
+        if payload is None:
             continue
         try:
-            obj: object = json.loads(body[len(NEON_MARKER) :].split(' -->', 1)[0])
+            obj: object = json.loads(payload)
         except ValueError:
             continue
         fp, head = _str(obj, 'fingerprint'), _str(obj, 'head_sha')
         blocking, number = _strings(_get(obj, 'blocking')), _int(obj, 'round')
-        if fp is None or head is None or blocking is None or number < 1:
+        raw_suggestions = _get(obj, 'suggestions')
+        suggestions: tuple[str, ...] | None = (
+            () if raw_suggestions is None else _strings(raw_suggestions)
+        )
+        if fp is None or head is None or blocking is None or suggestions is None or number < 1:
             continue
-        found = NeonRecord(fp, head, number, blocking, _str(comment, 'html_url'))
-    return found
+        records.append(
+            PeerRecord(
+                fp,
+                head,
+                number,
+                blocking,
+                suggestions=suggestions,
+                model=_str(obj, 'model') or '',
+                provider=_str(obj, 'provider') or '',
+                timestamp=_str(obj, 'timestamp') or '',
+                url=_str(comment, 'html_url'),
+            )
+        )
+    return records
 
 
-def render_neon_comment(record: NeonRecord, suggestions: Sequence[str]) -> str:
+def parse_peer_record(comments: object) -> PeerRecord | None:
+    """The latest peer-review record in `GET issues/{n}/comments`."""
+    records = parse_peer_records(comments)
+    return records[-1] if records else None
+
+
+def prior_peer_suggestions(records: Sequence[PeerRecord]) -> tuple[str, ...]:
+    """Deduplicated suggestions across prior peer-review rounds, in chronological order."""
+    return tuple(dict.fromkeys(item for record in records for item in record.suggestions))
+
+
+def render_peer_comment(record: PeerRecord) -> str:
     payload = {
         'fingerprint': record.fingerprint,
         'head_sha': record.head_sha,
         'round': record.round,
         'blocking': list(record.blocking),
+        'suggestions': list(record.suggestions),
+        'model': record.model,
+        'provider': record.provider,
+        'timestamp': record.timestamp,
     }
     lines = [
-        f'{NEON_MARKER}{json.dumps(payload)} -->',
-        f'### Neon review, round {record.round}',
+        f'{PEER_MARKER}{json.dumps(payload)} -->',
+        f'### Peer review, round {record.round}',
         '',
         f'Commit {record.head_sha}, fingerprint `{record.fingerprint}`.',
         '',
@@ -494,33 +764,33 @@ def render_neon_comment(record: NeonRecord, suggestions: Sequence[str]) -> str:
         *(f'- {finding}' for finding in record.blocking or ('none',)),
         '',
         '**Suggestions**',
-        *(f'- {finding}' for finding in suggestions or ('none',)),
+        *(f'- {finding}' for finding in record.suggestions or ('none',)),
     ]
-    status = neon_status(record.fingerprint, record.round, record.blocking)
+    status = peer_status(record.fingerprint, record.round, record.blocking)
     if status.escalate:
         lines += ['', f'@{MAINTAINER}: blocking findings are still open after {ROUND_CAP} rounds.']
     return '\n'.join(lines) + '\n'
 
 
 @dataclass(frozen=True)
-class NeonPlan:
-    reuse: NeonRecord | None
+class PeerPlan:
+    reuse: PeerRecord | None
     round: int
     since_sha: str | None
 
 
-def neon_plan(record: NeonRecord | None, fingerprint: str | None) -> NeonPlan:
+def peer_plan(record: PeerRecord | None, fingerprint: str | None) -> PeerPlan:
     """Reuse the last review while the PR's own changes are unchanged; otherwise review the next
     round, only what came after the last reviewed commit."""
     if record is None:
-        return NeonPlan(None, 1, None)
+        return PeerPlan(None, 1, None)
     if can_reuse(record.fingerprint, fingerprint):
-        return NeonPlan(record, record.round, None)
-    return NeonPlan(None, record.round + 1, record.head_sha)
+        return PeerPlan(record, record.round, None)
+    return PeerPlan(None, record.round + 1, record.head_sha)
 
 
 @dataclass(frozen=True)
-class NeonStatus:
+class PeerStatus:
     state: StatusState
     description: str
     escalate: bool
@@ -530,14 +800,18 @@ def _description(text: str) -> str:
     return text if len(text) <= STATUS_LIMIT else text[: STATUS_LIMIT - 1] + '…'
 
 
-def neon_status(fingerprint: str, round: int, blocking: Sequence[str]) -> NeonStatus:
-    """`review/neon`: green only with no blocking findings; from round 5 a red one goes to the
+def peer_override_description(fingerprint: str) -> str:
+    return _description(f'approved by maintainer · fp={fingerprint}')
+
+
+def peer_status(fingerprint: str, round: int, blocking: Sequence[str]) -> PeerStatus:
+    """`review/peer`: green only with no blocking findings; from round 5 a red one goes to the
     maintainer."""
     escalate = bool(blocking) and round >= ROUND_CAP
     summary = f'{len(blocking)} blocking' if blocking else 'no blocking findings'
     if escalate:
         summary += ', for the maintainer'
-    return NeonStatus(
+    return PeerStatus(
         'failure' if blocking else 'success',
         _description(f'round {round} · {summary} · fp={fingerprint}'),
         escalate,
@@ -582,19 +856,90 @@ def find_e2e_pass(statuses: object, fingerprint: str | None) -> str | None:
 # I/O: git and the command line
 
 
-def fingerprint(base: str, head: str = 'HEAD') -> str:
-    """Patch-id of the PR's own changes, independent of the base commit.
+_NORMALIZED_FILES: tuple[tuple[str, Callable[[str], str]], ...] = (
+    ('pyproject.toml', normalize_pyproject),
+    ('uv.lock', normalize_uv_lock),
+)
+_CHANGELOG_DIFF_LINE = re.compile(r'^([+-])## \[\d+\.\d+\.\d+\](?: - \d{4}-\d{2}-\d{2})?$')
 
-    Zero context lines keep it stable when master changes lines next to the PR's hunks. Raises
+
+def _normalize_changelog_diff(diff: str) -> str:
+    """Normalizes Keep a Changelog version headings in a `git diff -U0` of `CHANGELOG.md`.
+
+    Diffing before normalizing keeps each existing heading distinct so git anchors the inserted
+    release block identically even after master adds another release above the previous one.
+    """
+    out: list[str] = []
+    for line in diff.splitlines(keepends=True):
+        content, eol = _split_eol(line)
+        match = _CHANGELOG_DIFF_LINE.match(content)
+        if match:
+            out.append(f'{match.group(1)}{_CHANGELOG_SENTINEL}{eol}')
+        else:
+            out.append(line)
+    return ''.join(out)
+
+
+def _git_show_optional(rev: str, path: str) -> str | None:
+    exists = subprocess.run(
+        ['git', 'cat-file', '-e', f'{rev}:{path}'], check=False, capture_output=True, text=True
+    )
+    if exists.returncode != 0:
+        return None
+    return _git('show', f'{rev}:{path}')
+
+
+def _normalized_file_diff(
+    merge_base: str, head: str, path: str, normalizer: Callable[[str], str]
+) -> str:
+    base_text = _git_show_optional(merge_base, path)
+    head_text = _git_show_optional(head, path)
+    if base_text is None and head_text is None:
+        return ''
+    norm_base = normalizer(base_text) if base_text is not None else ''
+    norm_head = normalizer(head_text) if head_text is not None else ''
+    if norm_base == norm_head:
+        return ''
+    hunks = list(
+        difflib.unified_diff(
+            norm_base.splitlines(keepends=True),
+            norm_head.splitlines(keepends=True),
+            fromfile=f'a/{path}',
+            tofile=f'b/{path}',
+            n=0,
+        )
+    )
+    if not hunks:
+        return ''
+    text = f'diff --git a/{path} b/{path}\n' + ''.join(hunks)
+    return text if text.endswith('\n') else text + '\n'
+
+
+def fingerprint(base: str, head: str = 'HEAD') -> str:
+    """Patch-id of the PR's own changes, independent of the base commit and version renumbering.
+
+    Zero context lines keep it stable when master changes lines next to the PR's hunks. Only
+    `[project].version` in `pyproject.toml`, this package's own `version` in `uv.lock`, and
+    Keep a Changelog version headings in `CHANGELOG.md` are normalized before hashing. Raises
     CalledProcessError when git cannot compute it, for example when `head` was force-pushed away.
     """
     merge_base = _git('merge-base', base, head).strip()
-    diff = _git(
-        'diff', '-U0', '--no-color', '--no-ext-diff', '--binary', '--no-renames',
-        merge_base, head,
-    )  # fmt: skip
+    excluded = [*(f':!{path}' for path, _ in _NORMALIZED_FILES), ':!CHANGELOG.md']
+    diff_flags = ('diff', '-U0', '--no-color', '--no-ext-diff', '--binary', '--no-renames')
+    parts = [_git(*diff_flags, merge_base, head, '--', '.', *excluded)]
+    for path, normalizer in _NORMALIZED_FILES:
+        section = _normalized_file_diff(merge_base, head, path, normalizer)
+        if section:
+            parts.append(section)
+    changelog_diff = _git(*diff_flags, merge_base, head, '--', 'CHANGELOG.md')
+    if changelog_diff:
+        parts.append(_normalize_changelog_diff(changelog_diff))
     out = subprocess.run(
-        ['git', 'patch-id', '--stable'], input=diff, capture_output=True, text=True, check=True
+        ['git', 'patch-id', '--stable'],
+        input=''.join(parts),
+        capture_output=True,
+        text=True,
+        check=True,
     ).stdout
     return out.split()[0][:12] if out.strip() else 'empty'
 
@@ -618,24 +963,59 @@ def _output(**values: str) -> None:
         sys.stdout.write(text)
 
 
+def _read_optional_text(path: str) -> str | None:
+    if not path:
+        return None
+    file = Path(path)
+    return file.read_text() if file.is_file() else None
+
+
 def _plan_command(args: argparse.Namespace) -> int:
     pull = parse_pull(_read_json(args.pull))
     fp = args.fingerprint or None
     record = parse_record(_read_json(args.comments))
-    result = plan(pull, record, fp)
+    result = plan(
+        pull,
+        record,
+        fp,
+        base_pyproject=_read_optional_text(args.base_pyproject),
+        pr_pyproject=_read_optional_text(args.pr_pyproject),
+        base_lock=_read_optional_text(args.base_lock),
+        pr_lock=_read_optional_text(args.pr_lock),
+    )
     _output(
         record_comment_id=str(record.comment_id) if record and record.comment_id else '',
         run_judge=str(result.run_judge).lower(),
+        forced_high=str(bool(result.forced_high)).lower(),
         since_sha=result.since_sha or '',
     )
     return 0
+
+
+def _utc_now() -> str:
+    return datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
 
 
 def _decide_command(args: argparse.Namespace) -> int:
     pull = parse_pull(_read_json(args.pull))
     fp = args.fingerprint or None
     record = parse_record(_read_json(args.comments))
-    reused = plan(pull, record, fp).reuse
+    master_pyproject = _read_optional_text(args.master_pyproject)
+    pr_pyproject = _read_optional_text(args.pr_pyproject)
+    base_pyproject = (
+        _read_optional_text(args.base_pyproject) if args.base_pyproject else master_pyproject
+    )
+    base_lock = _read_optional_text(args.base_lock)
+    pr_lock = _read_optional_text(args.pr_lock)
+    reused = plan(
+        pull,
+        record,
+        fp,
+        base_pyproject=base_pyproject,
+        pr_pyproject=pr_pyproject,
+        base_lock=base_lock,
+        pr_lock=pr_lock,
+    ).reuse
     if reused:
         verdict: Verdict | None = reused.verdict
         review = reused.review_blocking if reused.reviewed else None
@@ -645,12 +1025,16 @@ def _decide_command(args: argparse.Namespace) -> int:
     decision = decide(
         Facts(
             pull=pull,
-            master_version=read_version(Path(args.master_pyproject).read_text()),
-            pr_version=read_version(Path(args.pr_pyproject).read_text()),
+            master_version=read_version(master_pyproject) if master_pyproject is not None else None,
+            pr_version=read_version(pr_pyproject) if pr_pyproject is not None else None,
             verdict=verdict,
             review_blocking=review,
             approval_fingerprint=args.approval_fingerprint or None,
             fingerprint=fp,
+            base_pyproject=base_pyproject,
+            pr_pyproject=pr_pyproject,
+            base_lock=base_lock,
+            pr_lock=pr_lock,
         )
     )
     summary = render_summary(decision, fp)
@@ -669,8 +1053,18 @@ def _decide_command(args: argparse.Namespace) -> int:
             review is not None,
             review or (),
             record.comment_id if record else None,
+            round=reused.round if reused else ((record.round + 1) if record else 1),
+            model=reused.model if reused else args.model,
+            provider=reused.provider if reused else args.provider,
+            timestamp=reused.timestamp if reused else (args.timestamp or _utc_now()),
         )
         Path(args.record_out).write_text(render_record(new_record, summary))
+    _output(
+        peer_override=str(decision.peer_override).lower(),
+        peer_override_description=(
+            peer_override_description(fp) if decision.peer_override and fp else ''
+        ),
+    )
     return 0 if decision.passed else 1
 
 
@@ -689,11 +1083,12 @@ def _fingerprint_command(args: argparse.Namespace) -> int:
     return 0
 
 
-def _neon_plan_command(args: argparse.Namespace) -> int:
-    record = parse_neon_record(_read_json(args.comments))
-    planned = neon_plan(record, args.fingerprint or None)
+def _peer_plan_command(args: argparse.Namespace) -> int:
+    records = parse_peer_records(_read_json(args.comments))
+    record = records[-1] if records else None
+    planned = peer_plan(record, args.fingerprint or None)
     reused = planned.reuse
-    status = neon_status(reused.fingerprint, reused.round, reused.blocking) if reused else None
+    status = peer_status(reused.fingerprint, reused.round, reused.blocking) if reused else None
     _output(
         reuse=str(reused is not None).lower(),
         round=str(planned.round),
@@ -703,20 +1098,30 @@ def _neon_plan_command(args: argparse.Namespace) -> int:
         escalate=str(bool(status and status.escalate)).lower(),
         url=(reused.url or '') if reused else '',
         previous=json.dumps(list(record.blocking) if record else []),
+        previous_suggestions=json.dumps(list(prior_peer_suggestions(records))),
     )
     return 0
 
 
-def _neon_result_command(args: argparse.Namespace) -> int:
+def _peer_result_command(args: argparse.Namespace) -> int:
     agy_output = Path(args.agy_output)
     review = parse_agy_review(agy_output.read_text() if agy_output.is_file() else None)
     if review is None:
-        _output(state='error', description='the Neon review could not run', escalate='false')
+        _output(state='error', description='the peer review could not run', escalate='false')
         return 0
     blocking, suggestions = review
-    record = NeonRecord(args.fingerprint, args.head, args.round, blocking)
-    status = neon_status(record.fingerprint, record.round, blocking)
-    Path(args.comment_out).write_text(render_neon_comment(record, suggestions))
+    record = PeerRecord(
+        args.fingerprint,
+        args.head,
+        args.round,
+        blocking,
+        suggestions=suggestions,
+        model=args.model,
+        provider=args.provider,
+        timestamp=args.timestamp or _utc_now(),
+    )
+    status = peer_status(record.fingerprint, record.round, blocking)
+    Path(args.comment_out).write_text(render_peer_comment(record))
     _output(
         state=status.state, description=status.description, escalate=str(status.escalate).lower()
     )
@@ -736,10 +1141,8 @@ def _e2e_result_command(args: argparse.Namespace) -> int:
 
 
 def _e2e_required_command(args: argparse.Namespace) -> int:
-    required = e2e_required(
-        Path(args.base_pyproject).read_text(), Path(args.pr_pyproject).read_text()
-    )
-    _output(required=str(required).lower())
+    paths = [line for line in Path(args.changed_files).read_text().splitlines() if line.strip()]
+    _output(required=str(e2e_required(paths)).lower())
     return 0
 
 
@@ -761,13 +1164,18 @@ def main(argv: Sequence[str] | None = None) -> int:
         command.set_defaults(handler=handler)
         for option in ('--pull', '--comments'):
             command.add_argument(option, required=True)
-        command.add_argument('--fingerprint', default='')
+        for option in ('--fingerprint', '--base-pyproject', '--base-lock', '--pr-lock'):
+            command.add_argument(option, default='')
+    commands.choices['plan'].add_argument('--pr-pyproject', default='')
     decide_parser = commands.choices['decide']
     for option in ('--master-pyproject', '--pr-pyproject', '--record-out'):
         decide_parser.add_argument(option, required=True)
     decide_parser.add_argument('--approval-fingerprint', default='')
     decide_parser.add_argument('--judge-ran', action='store_true')
     decide_parser.add_argument('--reviewer-ran', action='store_true')
+    decide_parser.add_argument('--model', default=DEFAULT_CI_MODEL)
+    decide_parser.add_argument('--provider', default=DEFAULT_CI_PROVIDER)
+    decide_parser.add_argument('--timestamp', default='')
     approval = commands.add_parser('approval-commit')
     approval.set_defaults(handler=_approval_commit_command)
     approval.add_argument('--reviews', required=True)
@@ -775,15 +1183,18 @@ def main(argv: Sequence[str] | None = None) -> int:
     fp_parser.set_defaults(handler=_fingerprint_command)
     fp_parser.add_argument('--base', required=True)
     fp_parser.add_argument('--head', default='HEAD')
-    neon = commands.add_parser('neon-plan')
-    neon.set_defaults(handler=_neon_plan_command)
-    neon.add_argument('--comments', required=True)
-    neon.add_argument('--fingerprint', default='')
-    result = commands.add_parser('neon-result')
-    result.set_defaults(handler=_neon_result_command)
+    peer = commands.add_parser('peer-plan')
+    peer.set_defaults(handler=_peer_plan_command)
+    peer.add_argument('--comments', required=True)
+    peer.add_argument('--fingerprint', default='')
+    result = commands.add_parser('peer-result')
+    result.set_defaults(handler=_peer_result_command)
     for option in ('--agy-output', '--fingerprint', '--head', '--comment-out'):
         result.add_argument(option, required=True)
     result.add_argument('--round', type=int, required=True)
+    result.add_argument('--model', default=DEFAULT_PEER_MODEL)
+    result.add_argument('--provider', default=DEFAULT_PEER_PROVIDER)
+    result.add_argument('--timestamp', default='')
     reuse = commands.add_parser('e2e-reuse')
     reuse.set_defaults(handler=_e2e_reuse_command)
     reuse.add_argument('--statuses', required=True)
@@ -794,8 +1205,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         e2e.add_argument(option, required=True)
     required = commands.add_parser('e2e-required')
     required.set_defaults(handler=_e2e_required_command)
-    for option in ('--base-pyproject', '--pr-pyproject'):
-        required.add_argument(option, required=True)
+    required.add_argument('--changed-files', required=True)
     release = commands.add_parser('release-tag')
     release.set_defaults(handler=_release_tag_command)
     release.add_argument('--pyproject', required=True)
