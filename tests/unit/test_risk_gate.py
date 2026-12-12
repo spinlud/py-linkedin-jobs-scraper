@@ -298,6 +298,137 @@ def test_plan_cli_emits_forced_high_for_manifest_or_lock_changes(
     assert values['run_judge'] == 'true'
 
 
+def test_plan_and_decide_cli_force_high_when_pr_deletes_lockfile(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    comments = tmp_path / 'comments.json'
+    comments.write_text('[]')
+    base_py = tmp_path / 'base.toml'
+    pr_py = tmp_path / 'pr.toml'
+    base_lock = tmp_path / 'base.lock'
+    missing_pr_lock = tmp_path / 'deleted-uv.lock'
+    base_py.write_text(SAMPLE_PYPROJECT)
+    pr_py.write_text(SAMPLE_PYPROJECT.replace('version = "10.0.2"', 'version = "10.0.3"'))
+    base_lock.write_text(SAMPLE_UV_LOCK)
+    out = tmp_path / 'out'
+    record_out = tmp_path / 'record.md'
+    monkeypatch.setenv('GITHUB_OUTPUT', str(out))
+    monkeypatch.setenv(
+        'JUDGE',
+        json.dumps({'tier': 'low', 'bump': 'patch', 'reason': 'fix', 'blocking_findings': []}),
+    )
+    monkeypatch.setenv('REVIEWER', json.dumps({'blocking_findings': []}))
+
+    plan_rc = main(
+        [
+            'plan',
+            '--pull',
+            str(FIXTURES / 'pr-205-pull.json'),
+            '--comments',
+            str(comments),
+            '--fingerprint',
+            'fp-a',
+            '--base-pyproject',
+            str(base_py),
+            '--pr-pyproject',
+            str(pr_py),
+            '--base-lock',
+            str(base_lock),
+            '--pr-lock',
+            str(missing_pr_lock),
+        ]
+    )
+    assert plan_rc == 0
+    plan_values = dict(line.split('=', 1) for line in out.read_text().splitlines())
+    assert plan_values['forced_high'] == 'true'
+
+    out.unlink()
+    decide_rc = main(
+        [
+            'decide',
+            '--pull',
+            str(FIXTURES / 'pr-205-pull.json'),
+            '--comments',
+            str(comments),
+            '--fingerprint',
+            'fp-a',
+            '--master-pyproject',
+            str(base_py),
+            '--base-pyproject',
+            str(base_py),
+            '--pr-pyproject',
+            str(pr_py),
+            '--base-lock',
+            str(base_lock),
+            '--pr-lock',
+            str(missing_pr_lock),
+            '--record-out',
+            str(record_out),
+            '--judge-ran',
+            '--reviewer-ran',
+            '--model',
+            'opus',
+            '--provider',
+            'anthropic',
+        ]
+    )
+    assert decide_rc == 1
+    assert '- **Tier:** high' in record_out.read_text()
+
+
+def test_decide_cli_compares_manifest_against_merge_base_and_version_against_master(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    comments = tmp_path / 'comments.json'
+    comments.write_text('[]')
+    base_py = tmp_path / 'base.toml'
+    master_py = tmp_path / 'master.toml'
+    pr_py = tmp_path / 'pr.toml'
+    base_py.write_text(SAMPLE_PYPROJECT)
+    # Master moved ahead with both a dependency bump and version 10.0.3 after merge-base.
+    master_py.write_text(
+        SAMPLE_PYPROJECT.replace('version = "10.0.2"', 'version = "10.0.3"').replace(
+            'patchright>=1.64.4', 'patchright>=1.65.0'
+        )
+    )
+    # PR only bumped version relative to its merge-base, to match master's next patch.
+    pr_py.write_text(SAMPLE_PYPROJECT.replace('version = "10.0.2"', 'version = "10.0.4"'))
+    out = tmp_path / 'out'
+    record_out = tmp_path / 'record.md'
+    monkeypatch.setenv('GITHUB_OUTPUT', str(out))
+    monkeypatch.setenv(
+        'JUDGE',
+        json.dumps({'tier': 'low', 'bump': 'patch', 'reason': 'fix', 'blocking_findings': []}),
+    )
+
+    rc = main(
+        [
+            'decide',
+            '--pull',
+            str(FIXTURES / 'pr-205-pull.json'),
+            '--comments',
+            str(comments),
+            '--fingerprint',
+            'fp-a',
+            '--master-pyproject',
+            str(master_py),
+            '--base-pyproject',
+            str(base_py),
+            '--pr-pyproject',
+            str(pr_py),
+            '--record-out',
+            str(record_out),
+            '--judge-ran',
+            '--model',
+            'opus',
+            '--provider',
+            'anthropic',
+        ]
+    )
+    assert rc == 0
+    assert '- **Tier:** low' in record_out.read_text()
+
+
 def test_the_fingerprint_command_fails_when_git_cannot_compute_it(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
