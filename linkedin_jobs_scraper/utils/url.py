@@ -5,7 +5,7 @@ from urllib.parse import parse_qsl, urlencode, urlparse
 
 def get_job_id(url_or_id: str) -> str:
     """
-    Extract a LinkedIn job id from a bare id or a job url
+    Extract a numeric LinkedIn job id from a bare id or a LinkedIn job URL
     :param url_or_id: a numeric id, a '/jobs/view/<id>' url or a '?currentJobId=<id>' url
     :return: str
     """
