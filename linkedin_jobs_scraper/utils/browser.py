@@ -410,6 +410,17 @@ async def open_browser(
     :return: the browser's first page
     """
 
+    # Chrome locks the directory, so a profile cannot be shared by two live browsers.
+    profile_dir = (
+        Path(chrome_user_data_dir).expanduser().resolve() if chrome_user_data_dir else None
+    )
+    if profile_dir is not None:
+        lock = profile_dir / 'SingletonLock'
+        if lock.is_symlink() or lock.exists():
+            raise Error(
+                f'Chrome profile is locked ({lock}): another Chrome process is using {profile_dir}'
+            )
+
     async with async_playwright() as playwright:
         options = options or BrowserOptions()
         user_agent = (
@@ -418,10 +429,7 @@ async def open_browser(
             else None
         )
 
-        # Chrome locks the directory, so a profile cannot be shared by two live browsers
-        user_data_dir = (
-            str(Path(chrome_user_data_dir).expanduser().resolve()) if chrome_user_data_dir else ''
-        )
+        user_data_dir = str(profile_dir) if profile_dir is not None else ''
 
         context = await playwright.chromium.launch_persistent_context(
             user_data_dir, **launch_options(options, headless, user_agent, can_sandbox())

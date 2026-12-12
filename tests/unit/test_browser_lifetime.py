@@ -5,14 +5,16 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Sequence
+from pathlib import Path
 
 import pytest
 
 from linkedin_jobs_scraper.events import EventData, Events
 from linkedin_jobs_scraper.query import Query, QueryOptions
 from linkedin_jobs_scraper.utils import browser
-from linkedin_jobs_scraper.utils.browser import Error, resolve_masked_user_agent
+from linkedin_jobs_scraper.utils.browser import Error, open_browser, resolve_masked_user_agent
 from linkedin_jobs_scraper.utils.job_record import RawJobDetails, RawJobRecord
+from tests.unit.test_interrupts import install_playwright
 from tests.unit.test_job_events import JOB_IDS, FakeContext, FakePage, _scraper
 
 BROWSER_CLOSED = 'Target page, context or browser has been closed'
@@ -155,3 +157,58 @@ def test_a_browser_that_dies_mid_job_is_one_error_event_and_no_session_judgement
     assert len(errors) == 1
     assert 'The browser closed' in errors[0]
     assert page.counting_context.reads_after_closing == 0
+
+
+def _forbid_playwright(monkeypatch: pytest.MonkeyPatch) -> None:
+    def _fail() -> object:
+        raise AssertionError('async_playwright must not start when the profile is locked')
+
+    monkeypatch.setattr(browser, 'async_playwright', _fail)
+
+
+def test_open_browser_fails_fast_when_profile_has_regular_lock_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    profile = tmp_path / 'chrome-profile'
+    profile.mkdir()
+    (profile / 'SingletonLock').write_text('locked')
+    _forbid_playwright(monkeypatch)
+
+    async def launch() -> None:
+        async with open_browser(headless=False, chrome_user_data_dir=str(profile)):
+            pass
+
+    with pytest.raises(Error, match=str(profile.resolve())):
+        asyncio.run(launch())
+
+
+def test_open_browser_fails_fast_when_profile_has_dangling_lock_symlink(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    profile = tmp_path / 'chrome-profile'
+    profile.mkdir()
+    # Real Chrome writes SingletonLock as a dangling symlink to <hostname>-<pid>.
+    (profile / 'SingletonLock').symlink_to('macbook-99999')
+    _forbid_playwright(monkeypatch)
+
+    async def launch() -> None:
+        async with open_browser(headless=True, chrome_user_data_dir=str(profile)):
+            pass
+
+    with pytest.raises(Error, match=str(profile.resolve())):
+        asyncio.run(launch())
+
+
+def test_open_browser_launches_when_persistent_profile_has_no_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    profile = tmp_path / 'chrome-profile'
+    profile.mkdir()
+    chromium = install_playwright(monkeypatch)
+
+    async def launch() -> None:
+        async with open_browser(headless=False, chrome_user_data_dir=str(profile)):
+            pass
+
+    asyncio.run(launch())
+    assert chromium.context.is_closed
