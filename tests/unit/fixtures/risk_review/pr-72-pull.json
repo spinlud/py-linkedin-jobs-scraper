@@ -1,0 +1,23 @@
+{
+  "number": 72,
+  "draft": false,
+  "user": {
+    "login": "nibomed",
+    "type": "User"
+  },
+  "author_association": "NONE",
+  "head": {
+    "sha": "1408e4982b48ad5f0445986a158883688943e74d",
+    "ref": "experimental_refactoring",
+    "repo": {
+      "full_name": "nibomed/py-linkedin-jobs-scraper"
+    }
+  },
+  "base": {
+    "sha": "e979b0c3483e84829736079d2c7ab1908a8e5eee",
+    "ref": "master",
+    "repo": {
+      "full_name": "spinlud/py-linkedin-jobs-scraper"
+    }
+  }
+}

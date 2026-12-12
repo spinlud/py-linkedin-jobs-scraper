@@ -78,9 +78,14 @@ max-complexity = 15
 "linkedin_jobs_scraper/cli/**" = ["T20"]
 "linkedin_jobs_scraper/login.py" = ["T20"]
 
+[tool.pytest.ini_options]
+# The risk gate lives in its skill folder, which is not a package.
+pythonpath = [".claude/skills/risk-review"]
+
 [tool.mypy]
 python_version = "3.10"
-files = ["linkedin_jobs_scraper", "tests", "examples"]
+files = ["linkedin_jobs_scraper", "tests", "examples", ".claude/skills/risk-review/risk_gate.py"]
+mypy_path = ".claude/skills/risk-review"
 strict = true
 warn_unreachable = true
 disallow_any_explicit = true

@@ -1,0 +1,12 @@
+[
+  {
+    "state": "success",
+    "context": "e2e/live",
+    "description": "live suite passed · fp=9143f8bcfe5a",
+    "target_url": null,
+    "creator": {
+      "login": "spinlud-bot"
+    },
+    "created_at": "2026-12-11T17:56:07Z"
+  }
+]

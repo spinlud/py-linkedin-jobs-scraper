@@ -2,18 +2,22 @@
 
 `linkedin-jobs-scraper` is a PyPI library and CLI that scrapes LinkedIn jobs through an authenticated headless Chrome. The entry points are the scripts in `package.json`. A sibling npm package aims for feature parity.
 
-## Every change
+## Build contract
 
-- Work on a branch and open a PR. `npm run check` must pass first; `npm run fix` applies the safe fixes. `npm run hooks`, once per clone, makes every commit run the check.
-- A behaviour change comes with a test that fails without it, and with a CHANGELOG line when users can see it.
+- Work on one branch per spec or feature and open a PR; land tickets as commits on that branch with no per-ticket version bump.
+- Never commit local planning files (specs, tickets, or scratch notes).
+- `npm run check` must pass before pushing (`npm run fix` applies safe fixes; `npm run hooks`, once per clone, runs the check on every commit).
+- Every behaviour change comes with a test that fails without it.
+- A PR that users can see carries one release: the version bump in `pyproject.toml` (`uv version --bump major|minor|patch`, which also updates `uv.lock`) and its CHANGELOG line. Merging it publishes to PyPI. The bump follows `.claude/skills/risk-review/SKILL.md`; docs, tests, CI and agent config carry none.
+- Design with the vocabulary defined in `.claude/skills/risk-review/SKILL.md` (`module`, `interface`, `implementation`, `depth`, `seam`, `adapter`, `leverage`, `locality`). If a change needs a new module, seam or public parameter that its spec or issue does not name, stop and say so instead of adding it.
 - A suppressed rule carries its reason: `# ruff: ignore[CODE] reason` on its own line above the statement for ruff, `# type: ignore[code]  # reason` at the end of the line for mypy.
 - Comments are in English and describe the code as it is now. Why it changed goes in the commit message.
 - A new filter also goes in the CLI and the README; a new `EventData` field in the README and `tests/shared.py`.
 
 ## Only when the user asks
 
-- Run anything that reaches LinkedIn.
-- Push a `v*` tag, run `npm run release`, approve a deployment, or edit the master ruleset or the `pypi` environment. A `v*` tag starts a release to PyPI.
+- Push or delete a `v*` tag, yank a release, or approve a PR.
+- Edit the rulesets, the `pypi` environment or the repo settings.
 
 ## Working with LinkedIn
 
@@ -27,16 +31,20 @@ Most of these fail silently or cost the account, and offline tests stay green.
 
 ## Live runs
 
-`npm run test:e2e` uses the signed-in profile (`LI_CHROME_USER_DATA_DIR=~/.lijs/chrome-profile`). One browser at a time: Chrome locks a profile. Each search changes the account's remembered location, so finish with one search on its usual location. A failure usually means LinkedIn changed its page.
+Live runs use the signed-in test profile (`LI_CHROME_USER_DATA_DIR=~/.lijs/chrome-profile`), one at a time: persistent profile launches fail fast when `SingletonLock` is present. A failure usually means LinkedIn changed its page.
 
-## Review
+- **Live checks.** Run a scoped one whenever a change needs it, during development too: one query and a handful of jobs through the CLI. A PR that touches LinkedIn-facing code (selectors, page scripts, navigation, session) has a "Live check" section with the command and what it showed.
+- **Before every PR merges,** `npm run test:e2e:live` sets `e2e/live` on the PR head: it runs the full live suite whenever any changed path touches runtime code, packaging/scripts, or the live e2e suite, and posts a pass without a live run only when every changed path falls in the non-runtime allowlist.
 
-Before opening a PR that changes code, review the diff against `origin/master` in a fresh context (Claude Code: `/code-review`). Findings advise: fix the real ones and say in the PR why the others stay. One round is enough.
+## Ship contract
 
-1. Does a test fail without this change?
-2. Does it rebuild something this package, the standard library or Patchright already has?
-3. Is each new class, parameter or layer needed by code that exists today?
-4. Can an error be swallowed, or turned into an empty value that looks like an answer?
-5. Do the comments, README and CHANGELOG match the code as it is now?
+`master` requires `ci`, `review`, `review/peer` and `e2e/live`, an up-to-date branch, and the maintainer's approval for code-owned files (`.github/CODEOWNERS`) or high-risk PRs. The `review` check runs in CI with `.claude/skills/risk-review/SKILL.md` and `risk_gate.py` read from `master` (Claude Opus at high effort); a maintainer approval matching the PR's fingerprint overrides model findings and posts a green `review/peer` status.
 
-After opening a PR, wait for the `CodeRabbit` check, then read its review and line comments (`gh api --paginate repos/{owner}/{repo}/pulls/<n>/reviews` and `.../comments`). Treat them like the findings above: verify each against the code, fix the real ones with a test that fails without the fix, and reply in its thread with the verdict and the commit. Later pushes are not reviewed; ask with `@coderabbitai review` only when a fix is large.
+1. Open the PR ready for review, then run `npm run review`: local peer review (`agy` Neon only, no local Opus) reviews it and sets `review/peer`.
+2. Fix each blocking finding, from peer review or from the `review` check, or say in the PR why it does not apply, then run `npm run review` again. After 5 rounds the PR hands off to the maintainer.
+3. Run `npm run test:e2e:live` on every PR.
+4. Enable auto-merge (`gh pr merge --auto --merge`). Keep the branch up to date when `master` moves; the gate reuses reviews, live passes and approval while the PR's fingerprint is unchanged (including across version renumbering).
+
+A fork PR: the maintainer reads it before you run its code live, post its statuses, or enable auto-merge.
+
+A bad release is undone by a revert PR that ships as the next patch. The PR that fixes an escaped bug adds a test that fails without the fix, and a rubric line in `.claude/skills/risk-review/SKILL.md` when the original PR should have gone to the maintainer.

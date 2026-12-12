@@ -1,0 +1,23 @@
+{
+  "number": 206,
+  "draft": false,
+  "user": {
+    "login": "spinlud",
+    "type": "User"
+  },
+  "author_association": "OWNER",
+  "head": {
+    "sha": "66afc1f8d04bab396c6dd8c11188fbec59c9943f",
+    "ref": "release/10.0.3",
+    "repo": {
+      "full_name": "spinlud/py-linkedin-jobs-scraper"
+    }
+  },
+  "base": {
+    "sha": "4b8c78bd7600c02345d9e8010c15f96b7cedfa80",
+    "ref": "master",
+    "repo": {
+      "full_name": "spinlud/py-linkedin-jobs-scraper"
+    }
+  }
+}
