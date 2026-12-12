@@ -169,10 +169,10 @@ def normalize_pyproject(text: str) -> str:
     return ''.join(out)
 
 
-def _normalize_lock_block(block: list[str], package_name: str) -> tuple[list[str], bool]:
+def _normalize_lock_block(block: list[str]) -> tuple[list[str], bool]:
     if not block or not _PACKAGE_TABLE.match(_split_eol(block[0])[0]):
         return block, False
-    name_line = f'name = "{package_name}"'
+    name_line = f'name = "{PACKAGE_NAME}"'
     if not any(_split_eol(line)[0] == name_line for line in block[1:]):
         return block, False
     out = [block[0]]
@@ -187,7 +187,7 @@ def _normalize_lock_block(block: list[str], package_name: str) -> tuple[list[str
     return out, replaced
 
 
-def normalize_uv_lock(text: str, package_name: str = PACKAGE_NAME) -> str:
+def normalize_uv_lock(text: str) -> str:
     """Replaces only this package's own `version` line inside its `[[package]]` stanza."""
     blocks: list[list[str]] = []
     current: list[str] = []
@@ -204,48 +204,48 @@ def normalize_uv_lock(text: str, package_name: str = PACKAGE_NAME) -> str:
     for block in blocks:
         normalized = block
         if not replaced:
-            normalized, replaced = _normalize_lock_block(block, package_name)
+            normalized, replaced = _normalize_lock_block(block)
         out.extend(normalized)
     return ''.join(out)
 
 
-def manifest_change_reasons(
-    base_pyproject: str | None = None,
-    pr_pyproject: str | None = None,
-    base_lock: str | None = None,
-    pr_lock: str | None = None,
-) -> list[str]:
+@dataclass(frozen=True)
+class ManifestFiles:
+    """Base and PR copies of `pyproject.toml` and `uv.lock` compared against the merge-base."""
+
+    base_pyproject: str | None = None
+    pr_pyproject: str | None = None
+    base_lock: str | None = None
+    pr_lock: str | None = None
+
+
+def manifest_change_reasons(manifests: ManifestFiles) -> list[str]:
     """Deterministic high-risk triggers for non-version edits to pyproject.toml or uv.lock."""
     reasons: list[str] = []
-    if (base_pyproject is not None or pr_pyproject is not None) and (
-        base_pyproject is None
-        or pr_pyproject is None
-        or normalize_pyproject(base_pyproject) != normalize_pyproject(pr_pyproject)
+    if (manifests.base_pyproject is not None or manifests.pr_pyproject is not None) and (
+        manifests.base_pyproject is None
+        or manifests.pr_pyproject is None
+        or normalize_pyproject(manifests.base_pyproject)
+        != normalize_pyproject(manifests.pr_pyproject)
     ):
         reasons.append('pyproject.toml changed outside [project].version')
-    if (base_lock is not None or pr_lock is not None) and (
-        base_lock is None
-        or pr_lock is None
-        or normalize_uv_lock(base_lock) != normalize_uv_lock(pr_lock)
+    if (manifests.base_lock is not None or manifests.pr_lock is not None) and (
+        manifests.base_lock is None
+        or manifests.pr_lock is None
+        or normalize_uv_lock(manifests.base_lock) != normalize_uv_lock(manifests.pr_lock)
     ):
         reasons.append(f'uv.lock changed outside {PACKAGE_NAME} version')
     return reasons
 
 
-def forced_high_reasons(
-    pull: Pull,
-    *,
-    base_pyproject: str | None = None,
-    pr_pyproject: str | None = None,
-    base_lock: str | None = None,
-    pr_lock: str | None = None,
-) -> list[str]:
+def forced_high_reasons(pull: Pull, manifests: ManifestFiles | None = None) -> list[str]:
     """The high-risk triggers decided without a model."""
     reasons: list[str] = []
     if not pull.trusted:
         who = 'a fork' if pull.is_fork else f'@{pull.author}'
         reasons.append(f'author is {who}, not the bot or the maintainer')
-    reasons.extend(manifest_change_reasons(base_pyproject, pr_pyproject, base_lock, pr_lock))
+    if manifests is not None:
+        reasons.extend(manifest_change_reasons(manifests))
     return reasons
 
 
@@ -413,6 +413,7 @@ class Record:
     model: str = ''
     provider: str = ''
     timestamp: str = ''
+    reasons: tuple[str, ...] = ()
 
 
 def parse_record(comments: object) -> Record | None:
@@ -430,7 +431,15 @@ def parse_record(comments: object) -> Record | None:
         verdict = parse_verdict(json.dumps(_get(obj, 'verdict')))
         fp, head = _str(obj, 'fingerprint'), _str(obj, 'head_sha')
         review_blocking = _strings(_get(obj, 'review_blocking'))
-        if verdict is None or fp is None or head is None or review_blocking is None:
+        raw_reasons = _get(obj, 'reasons')
+        reasons: tuple[str, ...] | None = () if raw_reasons is None else _strings(raw_reasons)
+        if (
+            verdict is None
+            or fp is None
+            or head is None
+            or review_blocking is None
+            or reasons is None
+        ):
             continue
         round_num = _int(obj, 'round')
         found = Record(
@@ -444,6 +453,7 @@ def parse_record(comments: object) -> Record | None:
             model=_str(obj, 'model') or '',
             provider=_str(obj, 'provider') or '',
             timestamp=_str(obj, 'timestamp') or '',
+            reasons=reasons,
         )
     return found
 
@@ -493,23 +503,12 @@ def plan(
     record: Record | None,
     fingerprint: str | None,
     *,
-    base_pyproject: str | None = None,
-    pr_pyproject: str | None = None,
-    base_lock: str | None = None,
-    pr_lock: str | None = None,
+    manifests: ManifestFiles | None = None,
 ) -> Plan:
     """Which model runs this event needs. Untrusted authors get none, and an earlier record is
     reused while the PR's own changes are unchanged, unless it lacks the review a high-risk PR
     needs or has open judge blocking findings (for example a missing PR description section)."""
-    forced = tuple(
-        forced_high_reasons(
-            pull,
-            base_pyproject=base_pyproject,
-            pr_pyproject=pr_pyproject,
-            base_lock=base_lock,
-            pr_lock=pr_lock,
-        )
-    )
+    forced = tuple(forced_high_reasons(pull, manifests))
     reuse = None
     if record and can_reuse(record.fingerprint, fingerprint) and not record.verdict.blocking:
         high = bool(forced) or record.verdict.tier == 'high'
@@ -533,10 +532,7 @@ class Facts:
     review_blocking: tuple[str, ...] | None
     approval_fingerprint: str | None
     fingerprint: str | None
-    base_pyproject: str | None = None
-    pr_pyproject: str | None = None
-    base_lock: str | None = None
-    pr_lock: str | None = None
+    manifests: ManifestFiles = field(default_factory=ManifestFiles)
 
 
 @dataclass(frozen=True)
@@ -563,13 +559,7 @@ def _apply_override(
 
 def decide(facts: Facts) -> Decision:
     """Whether the `review` check passes, and why."""
-    forced = forced_high_reasons(
-        facts.pull,
-        base_pyproject=facts.base_pyproject,
-        pr_pyproject=facts.pr_pyproject,
-        base_lock=facts.base_lock,
-        pr_lock=facts.pr_lock,
-    )
+    forced = forced_high_reasons(facts.pull, facts.manifests)
     verdict = facts.verdict
     problems: list[str] = []
     overridable: list[str] = []
@@ -641,6 +631,7 @@ def render_record(record: Record, summary: str) -> str:
         'model': record.model,
         'provider': record.provider,
         'timestamp': record.timestamp,
+        'reasons': list(record.reasons),
     }
     return f'{RECORD_MARKER}{json.dumps(payload)} -->\n{summary}'
 
@@ -682,6 +673,7 @@ class PeerRecord:
     model: str = ''
     provider: str = ''
     timestamp: str = ''
+    reasons: tuple[str, ...] = ()
     url: str | None = field(default=None, compare=False)
 
 
@@ -714,7 +706,16 @@ def parse_peer_records(comments: object) -> list[PeerRecord]:
         suggestions: tuple[str, ...] | None = (
             () if raw_suggestions is None else _strings(raw_suggestions)
         )
-        if fp is None or head is None or blocking is None or suggestions is None or number < 1:
+        raw_reasons = _get(obj, 'reasons')
+        reasons: tuple[str, ...] | None = () if raw_reasons is None else _strings(raw_reasons)
+        if (
+            fp is None
+            or head is None
+            or blocking is None
+            or suggestions is None
+            or reasons is None
+            or number < 1
+        ):
             continue
         records.append(
             PeerRecord(
@@ -726,16 +727,11 @@ def parse_peer_records(comments: object) -> list[PeerRecord]:
                 model=_str(obj, 'model') or '',
                 provider=_str(obj, 'provider') or '',
                 timestamp=_str(obj, 'timestamp') or '',
+                reasons=reasons,
                 url=_str(comment, 'html_url'),
             )
         )
     return records
-
-
-def parse_peer_record(comments: object) -> PeerRecord | None:
-    """The latest peer-review record in `GET issues/{n}/comments`."""
-    records = parse_peer_records(comments)
-    return records[-1] if records else None
 
 
 def prior_peer_suggestions(records: Sequence[PeerRecord]) -> tuple[str, ...]:
@@ -753,6 +749,7 @@ def render_peer_comment(record: PeerRecord) -> str:
         'model': record.model,
         'provider': record.provider,
         'timestamp': record.timestamp,
+        'reasons': list(record.reasons),
     }
     lines = [
         f'{PEER_MARKER}{json.dumps(payload)} -->',
@@ -974,15 +971,13 @@ def _plan_command(args: argparse.Namespace) -> int:
     pull = parse_pull(_read_json(args.pull))
     fp = args.fingerprint or None
     record = parse_record(_read_json(args.comments))
-    result = plan(
-        pull,
-        record,
-        fp,
+    manifests = ManifestFiles(
         base_pyproject=_read_optional_text(args.base_pyproject),
         pr_pyproject=_read_optional_text(args.pr_pyproject),
         base_lock=_read_optional_text(args.base_lock),
         pr_lock=_read_optional_text(args.pr_lock),
     )
+    result = plan(pull, record, fp, manifests=manifests)
     _output(
         record_comment_id=str(record.comment_id) if record and record.comment_id else '',
         run_judge=str(result.run_judge).lower(),
@@ -1002,20 +997,15 @@ def _decide_command(args: argparse.Namespace) -> int:
     record = parse_record(_read_json(args.comments))
     master_pyproject = _read_optional_text(args.master_pyproject)
     pr_pyproject = _read_optional_text(args.pr_pyproject)
-    base_pyproject = (
-        _read_optional_text(args.base_pyproject) if args.base_pyproject else master_pyproject
-    )
-    base_lock = _read_optional_text(args.base_lock)
-    pr_lock = _read_optional_text(args.pr_lock)
-    reused = plan(
-        pull,
-        record,
-        fp,
-        base_pyproject=base_pyproject,
+    manifests = ManifestFiles(
+        base_pyproject=(
+            _read_optional_text(args.base_pyproject) if args.base_pyproject else master_pyproject
+        ),
         pr_pyproject=pr_pyproject,
-        base_lock=base_lock,
-        pr_lock=pr_lock,
-    ).reuse
+        base_lock=_read_optional_text(args.base_lock),
+        pr_lock=_read_optional_text(args.pr_lock),
+    )
+    reused = plan(pull, record, fp, manifests=manifests).reuse
     if reused:
         verdict: Verdict | None = reused.verdict
         review = reused.review_blocking if reused.reviewed else None
@@ -1031,10 +1021,7 @@ def _decide_command(args: argparse.Namespace) -> int:
             review_blocking=review,
             approval_fingerprint=args.approval_fingerprint or None,
             fingerprint=fp,
-            base_pyproject=base_pyproject,
-            pr_pyproject=pr_pyproject,
-            base_lock=base_lock,
-            pr_lock=pr_lock,
+            manifests=manifests,
         )
     )
     summary = render_summary(decision, fp)
@@ -1057,6 +1044,7 @@ def _decide_command(args: argparse.Namespace) -> int:
             model=reused.model if reused else args.model,
             provider=reused.provider if reused else args.provider,
             timestamp=reused.timestamp if reused else (args.timestamp or _utc_now()),
+            reasons=decision.reasons,
         )
         Path(args.record_out).write_text(render_record(new_record, summary))
     _output(
@@ -1110,6 +1098,15 @@ def _peer_result_command(args: argparse.Namespace) -> int:
         _output(state='error', description='the peer review could not run', escalate='false')
         return 0
     blocking, suggestions = review
+    status = peer_status(args.fingerprint, args.round, blocking)
+    reasons: tuple[str, ...] = (
+        (
+            *blocking,
+            *((f'escalated to @{MAINTAINER} after {ROUND_CAP} rounds',) if status.escalate else ()),
+        )
+        if blocking
+        else ('no blocking findings',)
+    )
     record = PeerRecord(
         args.fingerprint,
         args.head,
@@ -1119,8 +1116,8 @@ def _peer_result_command(args: argparse.Namespace) -> int:
         model=args.model,
         provider=args.provider,
         timestamp=args.timestamp or _utc_now(),
+        reasons=reasons,
     )
-    status = peer_status(record.fingerprint, record.round, blocking)
     Path(args.comment_out).write_text(render_peer_comment(record))
     _output(
         state=status.state, description=status.description, escalate=str(status.escalate).lower()
