@@ -486,6 +486,8 @@ lijs login
 
 This uses the default profile `~/.lijs/chrome-profile`, created readable by its owner only;
 pass `--chrome-profile <path>` to sign in to another one.
+Only one live browser can use a profile directory at a time; launching a second run against a
+locked profile fails fast.
 
 A browser window opens on the sign in page. Sign in there, ticking **"Keep me logged in"** — that
 is what makes the profile reusable. The password is typed into the browser: nothing in this
