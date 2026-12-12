@@ -97,7 +97,7 @@ class LinkedinScraper:
     def __init__(
         self,
         headless: bool = True,
-        slow_mo: float = 0.8,
+        slow_mo: float = 0.2,
         adaptive_slow_mo: bool = True,
         page_load_timeout: float = 20,
         chrome_user_data_dir: str | None = None,
