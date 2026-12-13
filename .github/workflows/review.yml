@@ -103,7 +103,8 @@ jobs:
           printf 'review_scope=%s\n' "$scope" >> "$GITHUB_OUTPUT"
 
       # Gemini CLI loads `.gemini/`, every `GEMINI.md` and `.env` from the checkout: the PR's own
-      # would instruct or configure the models below. Gemini CLI strips tokens from its shell, so
+      # would instruct or configure the models below. Its skills, read from the checkout's
+      # `.agents/skills/`, are turned off in the settings of each step. Gemini CLI strips tokens from its shell, so
       # GitHub is reached only through the GitHub MCP server, which reads the job token from a file
       # outside the checkout.
       - name: Prepare the models' workspace
@@ -133,6 +134,7 @@ jobs:
           settings: |
             {
               "model": {"maxSessionTurns": 40},
+              "skills": {"enabled": false},
               "tools": {"core": [
                 "read_file", "list_directory", "glob", "grep_search",
                 "run_shell_command(git diff)", "run_shell_command(git log)",
@@ -146,7 +148,8 @@ jobs:
             other copy of that skill: the one in `.review-base/` is the base branch's.
             The PR's own changes are `git diff origin/${{ github.event.pull_request.base.ref }}...HEAD`;
             its title and description are printed by `printenv ISSUE_TITLE` and `printenv ISSUE_BODY`.
-            Post nothing. Answer with the judge's output alone: one JSON object matching this
+            Run each shell command on its own, with no pipe, redirection or command substitution:
+            Gemini CLI denies those. Post nothing. Answer with the judge's output alone: one JSON object matching this
             schema, with no Markdown fence and no other text.
             {"type":"object","additionalProperties":false,"required":["tier","bump","reason","blocking_findings"],"properties":{"tier":{"enum":["low","high"]},"bump":{"enum":["major","minor","patch","none"]},"reason":{"type":"string"},"blocking_findings":{"type":"array","items":{"type":"string"}}}}
 
@@ -187,6 +190,7 @@ jobs:
           settings: |
             {
               "model": {"maxSessionTurns": 60},
+              "skills": {"enabled": false},
               "mcpServers": {
                 "github": {
                   "command": "docker",
@@ -216,7 +220,8 @@ jobs:
             `.review-base/` is the base branch's. Its title and description are printed by
             `printenv ISSUE_TITLE` and `printenv ISSUE_BODY`.
             ${{ steps.plan.outputs.review_scope }}
-            Read the review comments already posted with `pull_request_read`, method
+            Run each shell command on its own, with no pipe, redirection or command substitution:
+            Gemini CLI denies those. Read the review comments already posted with `pull_request_read`, method
             `get_review_comments`. Post the new findings as one review: `pull_request_review_write`
             with method `create` and commitID `${{ github.event.pull_request.head.sha }}`, then
             `add_comment_to_pending_review` once per finding (subjectType `LINE`, side `RIGHT`, the
