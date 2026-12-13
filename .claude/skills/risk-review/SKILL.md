@@ -79,7 +79,7 @@ Ask these questions on every PR, whatever its size, using the design vocabulary 
 Rounds:
 
 - On the first pass, review the whole PR.
-- On later passes you are given the commit you last reviewed: inspect only the PR's new non-merge commits since then (`git log -p --no-merges <that commit>..HEAD ^origin/<base>`), using the full PR diff only for context. If that commit is unreachable in history, fall back to the full PR diff; if there are no new non-merge PR commits (for example, after a PR-description edit or a base-branch merge), post no new code comments. Read the comments already on the PR (`pull_request_read` with method `get_review_comments` in CI, or the prior findings and suggestions provided in `review/peer`), never repeat an already-posted finding or suggestion, and report as still open every earlier blocking finding the new changes did not fix.
+- On later passes you are given the commit you last reviewed: inspect only the PR's new non-merge commits since then (`git log -p <that commit>..HEAD ^origin/<base>`, where merge commits show no diff), using the full PR diff only for context. If that commit is unreachable in history, fall back to the full PR diff; if there are no new non-merge PR commits (for example, after a PR-description edit or a base-branch merge), post no new code comments. Read the comments already on the PR (`pull_request_read` with method `get_review_comments` in CI, or the prior findings and suggestions provided in `review/peer`), never repeat an already-posted finding or suggestion, and report as still open every earlier blocking finding the new changes did not fix.
 
 Post each finding as one inline comment on the line it concerns, starting with **Blocking** or **Suggestion**.
 

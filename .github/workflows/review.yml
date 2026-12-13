@@ -98,7 +98,7 @@ jobs:
           elif [ -z "$(git log --no-merges --format=%H "$since..HEAD" "^origin/$BASE_REF")" ]; then
             scope="You last reviewed commit $since and there are no new non-merge PR commits since then: do not post new code comments, read the review comments already on the PR, and return only earlier blocking findings that are still open against the current PR and its description."
           else
-            scope="You last reviewed commit $since: review only the PR's new non-merge commits, \`git log -p --no-merges $since..HEAD ^origin/$BASE_REF\`, use \`git diff origin/$BASE_REF...HEAD\` for context only, read the review comments already on the PR, do not repeat any comment already posted, and report as still open every earlier blocking finding the new changes did not fix."
+            scope="You last reviewed commit $since: review only the PR's new non-merge commits, \`git log -p $since..HEAD ^origin/$BASE_REF\` (merge commits show no diff), use \`git diff origin/$BASE_REF...HEAD\` for context only, read the review comments already on the PR, do not repeat any comment already posted, and report as still open every earlier blocking finding the new changes did not fix."
           fi
           printf 'review_scope=%s\n' "$scope" >> "$GITHUB_OUTPUT"
 
