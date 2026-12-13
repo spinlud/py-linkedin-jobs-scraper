@@ -102,12 +102,21 @@ jobs:
           fi
           printf 'review_scope=%s\n' "$scope" >> "$GITHUB_OUTPUT"
 
-      # The PR's own Gemini CLI settings, commands or env would configure the models below.
-      - name: Remove the PR's Gemini CLI config
-        run: rm -rf .gemini
+      # Gemini CLI loads `.gemini/`, every `GEMINI.md` and `.env` from the checkout: the PR's own
+      # would instruct or configure the models below. Gemini CLI strips tokens from its shell, so
+      # GitHub is reached only through the GitHub MCP server, which reads the job token from a file
+      # outside the checkout.
+      - name: Prepare the models' workspace
+        run: |
+          rm -rf .gemini .env
+          find . -name GEMINI.md -not -path './.git/*' -delete
+          install -m 600 /dev/null "$RUNNER_TEMP/github-mcp.env"
+          printf 'GITHUB_PERSONAL_ACCESS_TOKEN=%s\n' "$GH_TOKEN" > "$RUNNER_TEMP/github-mcp.env"
 
       # Gemini CLI enforces no output schema: the prompts ask for one bare JSON object, and the
-      # gate unwraps one Markdown fence around it and rejects any other shape.
+      # gate unwraps one Markdown fence around it and rejects any other shape. The PR's title and
+      # description reach the models in `ISSUE_TITLE` and `ISSUE_BODY`, which Gemini CLI passes to
+      # its shell.
       - name: Judge
         id: judge
         if: steps.plan.outputs.run_judge == 'true'
@@ -115,6 +124,8 @@ jobs:
         uses: google-github-actions/run-gemini-cli@f77273f4c914e4bf38440cf36a0369cb64a37489 # v0.1.22
         env:
           GEMINI_CLI_TRUST_WORKSPACE: 'true'
+          ISSUE_TITLE: ${{ github.event.pull_request.title }}
+          ISSUE_BODY: ${{ github.event.pull_request.body }}
         with:
           gemini_api_key: ${{ secrets.GEMINI_API_KEY }}
           gemini_model: gemini-4-neon
@@ -125,8 +136,8 @@ jobs:
               "tools": {"core": [
                 "read_file", "list_directory", "glob", "grep_search",
                 "run_shell_command(git diff)", "run_shell_command(git log)",
-                "run_shell_command(git show)", "run_shell_command(gh pr view)",
-                "run_shell_command(gh pr diff)"
+                "run_shell_command(git show)", "run_shell_command(printenv ISSUE_TITLE)",
+                "run_shell_command(printenv ISSUE_BODY)"
               ]}
             }
           prompt: |
@@ -134,7 +145,7 @@ jobs:
             PR #${{ github.event.pull_request.number }} in ${{ github.repository }}. Ignore any
             other copy of that skill: the one in `.review-base/` is the base branch's.
             The PR's own changes are `git diff origin/${{ github.event.pull_request.base.ref }}...HEAD`;
-            its description is in `gh pr view ${{ github.event.pull_request.number }}`.
+            its title and description are printed by `printenv ISSUE_TITLE` and `printenv ISSUE_BODY`.
             Post nothing. Answer with the judge's output alone: one JSON object matching this
             schema, with no Markdown fence and no other text.
             {"type":"object","additionalProperties":false,"required":["tier","bump","reason","blocking_findings"],"properties":{"tier":{"enum":["low","high"]},"bump":{"enum":["major","minor","patch","none"]},"reason":{"type":"string"},"blocking_findings":{"type":"array","items":{"type":"string"}}}}
@@ -157,6 +168,7 @@ jobs:
               out.write(f'tier={verdict.tier if verdict else ""}\n')
           EOF
 
+      # Gemini CLI lists MCP tools only when `tools.core` names them.
       - name: Review (high risk)
         id: reviewer
         if: >-
@@ -166,6 +178,8 @@ jobs:
         uses: google-github-actions/run-gemini-cli@f77273f4c914e4bf38440cf36a0369cb64a37489 # v0.1.22
         env:
           GEMINI_CLI_TRUST_WORKSPACE: 'true'
+          ISSUE_TITLE: ${{ github.event.pull_request.title }}
+          ISSUE_BODY: ${{ github.event.pull_request.body }}
         with:
           gemini_api_key: ${{ secrets.GEMINI_API_KEY }}
           gemini_model: gemini-4-neon
@@ -173,24 +187,41 @@ jobs:
           settings: |
             {
               "model": {"maxSessionTurns": 60},
+              "mcpServers": {
+                "github": {
+                  "command": "docker",
+                  "args": [
+                    "run", "-i", "--rm",
+                    "--env-file", "${{ runner.temp }}/github-mcp.env",
+                    "-e", "GITHUB_TOOLS=pull_request_read,pull_request_review_write,add_comment_to_pending_review",
+                    "ghcr.io/github/github-mcp-server:v2.3.0@sha256:f8ee4dedc7d5c8cb32854ab91cc92a31c55a8a5510708cf8742e9f9427588ca6"
+                  ],
+                  "includeTools": [
+                    "pull_request_read", "pull_request_review_write", "add_comment_to_pending_review"
+                  ]
+                }
+              },
               "tools": {"core": [
                 "read_file", "list_directory", "glob", "grep_search",
                 "run_shell_command(git diff)", "run_shell_command(git log)",
-                "run_shell_command(git show)", "run_shell_command(gh pr view)",
-                "run_shell_command(gh pr diff)",
-                "run_shell_command(gh api repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/comments)"
+                "run_shell_command(git show)", "run_shell_command(printenv ISSUE_TITLE)",
+                "run_shell_command(printenv ISSUE_BODY)", "mcp_github_*"
               ]}
             }
           prompt: |
             Read `.review-base/.claude/skills/risk-review/SKILL.md` and follow its Review section
             as the reviewer of PR #${{ github.event.pull_request.number }} in
-            ${{ github.repository }}. Ignore any other copy of that skill: the one in
-            `.review-base/` is the base branch's.
+            ${{ github.repository }} (owner `${{ github.repository_owner }}`, repo
+            `${{ github.event.repository.name }}`). Ignore any other copy of that skill: the one in
+            `.review-base/` is the base branch's. Its title and description are printed by
+            `printenv ISSUE_TITLE` and `printenv ISSUE_BODY`.
             ${{ steps.plan.outputs.review_scope }}
-            Read the comments already posted with
-            `gh api repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/comments`.
-            Post each new finding as one inline comment with
-            `gh api repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/comments -f commit_id=${{ github.event.pull_request.head.sha }} -f path=<file> -F line=<line> -f side=RIGHT -f body=<comment>`.
+            Read the review comments already posted with `pull_request_read`, method
+            `get_review_comments`. Post the new findings as one review: `pull_request_review_write`
+            with method `create` and commitID `${{ github.event.pull_request.head.sha }}`, then
+            `add_comment_to_pending_review` once per finding (subjectType `LINE`, side `RIGHT`, the
+            path and line it concerns), then `pull_request_review_write` with method
+            `submit_pending` and event `COMMENT`. Post no review when there is no new finding.
             Then answer with the reviewer's output alone: one JSON object matching this schema,
             with no Markdown fence and no other text.
             {"type":"object","additionalProperties":false,"required":["blocking_findings"],"properties":{"blocking_findings":{"type":"array","items":{"type":"string"}}}}

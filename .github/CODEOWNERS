@@ -4,6 +4,7 @@
 /.claude/ @spinlud
 /.agents/ @spinlud
 /.gemini/ @spinlud
+GEMINI.md @spinlud
 /.githooks/ @spinlud
 /AGENTS.md @spinlud
 /CLAUDE.md @spinlud

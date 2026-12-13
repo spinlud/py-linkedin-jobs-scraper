@@ -20,7 +20,7 @@ The CI judge and the CI reviewer read this file from the base branch. Edits to i
 - **Dependencies.** Adding, removing or changing the range of a dependency in `pyproject.toml` (a `uv.lock` refresh for a version bump alone is not this).
 - **Loosened tools.** Weaker ruff or mypy settings, a wider per-file ignore, a removed rule.
 - **Weakened safety nets.** Deleting tests or assertions, adding `skip`, `xfail`, `# type: ignore`, `# noqa` or `# ruff: ignore`.
-- **The safety system itself.** `.github/`, `.claude/`, `.agents/`, `.gemini/`, `.githooks/`, `AGENTS.md`, `CLAUDE.md`, `package.json`, `docs/adr/`, `.coderabbit.yaml`.
+- **The safety system itself.** `.github/`, `.claude/`, `.agents/`, `.gemini/`, any `GEMINI.md`, `.githooks/`, `AGENTS.md`, `CLAUDE.md`, `package.json`, `docs/adr/`, `.coderabbit.yaml`.
 
 These stay **low**: a purely additive interface change (a new optional filter, a new `EventData` field), a selector or parsing fix with a live check in the PR, a bug fix with a test that fails without it (including fixing CLI output or exit codes to match documented behaviour), docs, new tests, and an internal refactor within one module.
 
@@ -79,7 +79,7 @@ Ask these questions on every PR, whatever its size, using the design vocabulary 
 Rounds:
 
 - On the first pass, review the whole PR.
-- On later passes you are given the commit you last reviewed: inspect only the PR's new non-merge commits since then (`git log -p --no-merges <that commit>..HEAD ^origin/<base>`), using the full PR diff only for context. If that commit is unreachable in history, fall back to the full PR diff; if there are no new non-merge PR commits (for example, after a PR-description edit or a base-branch merge), post no new code comments. Read the comments already on the PR (`gh api repos/{owner}/{repo}/pulls/{n}/comments` in CI, or the prior findings and suggestions provided in `review/peer`), never repeat an already-posted finding or suggestion, and report as still open every earlier blocking finding the new changes did not fix.
+- On later passes you are given the commit you last reviewed: inspect only the PR's new non-merge commits since then (`git log -p --no-merges <that commit>..HEAD ^origin/<base>`), using the full PR diff only for context. If that commit is unreachable in history, fall back to the full PR diff; if there are no new non-merge PR commits (for example, after a PR-description edit or a base-branch merge), post no new code comments. Read the comments already on the PR (`pull_request_read` with method `get_review_comments` in CI, or the prior findings and suggestions provided in `review/peer`), never repeat an already-posted finding or suggestion, and report as still open every earlier blocking finding the new changes did not fix.
 
 Post each finding as one inline comment on the line it concerns, starting with **Blocking** or **Suggestion**.
 
