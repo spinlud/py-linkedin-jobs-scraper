@@ -3,6 +3,7 @@
 /.github/ @spinlud
 /.claude/ @spinlud
 /.agents/ @spinlud
+/.gemini/ @spinlud
 /.githooks/ @spinlud
 /AGENTS.md @spinlud
 /CLAUDE.md @spinlud

@@ -102,49 +102,98 @@ jobs:
           fi
           printf 'review_scope=%s\n' "$scope" >> "$GITHUB_OUTPUT"
 
+      # The PR's own Gemini CLI settings, commands or env would configure the models below.
+      - name: Remove the PR's Gemini CLI config
+        run: rm -rf .gemini
+
+      # Gemini CLI enforces no output schema: the prompts ask for one bare JSON object, and the
+      # gate unwraps one Markdown fence around it and rejects any other shape.
       - name: Judge
         id: judge
         if: steps.plan.outputs.run_judge == 'true'
         timeout-minutes: 10
-        uses: anthropics/claude-code-action@d305b0f28abc435c6c13fb5a49abec683fbfc74f # v1.0.296
+        uses: google-github-actions/run-gemini-cli@f77273f4c914e4bf38440cf36a0369cb64a37489 # v0.1.22
+        env:
+          GEMINI_CLI_TRUST_WORKSPACE: 'true'
         with:
-          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-          github_token: ${{ github.token }}
+          gemini_api_key: ${{ secrets.GEMINI_API_KEY }}
+          gemini_model: gemini-4-neon
+          gemini_cli_version: 0.73.0
+          settings: |
+            {
+              "model": {"maxSessionTurns": 40},
+              "tools": {"core": [
+                "read_file", "list_directory", "glob", "grep_search",
+                "run_shell_command(git diff)", "run_shell_command(git log)",
+                "run_shell_command(git show)", "run_shell_command(gh pr view)",
+                "run_shell_command(gh pr diff)"
+              ]}
+            }
           prompt: |
             Read `.review-base/.claude/skills/risk-review/SKILL.md` and follow it as the judge of
             PR #${{ github.event.pull_request.number }} in ${{ github.repository }}. Ignore any
             other copy of that skill: the one in `.review-base/` is the base branch's.
             The PR's own changes are `git diff origin/${{ github.event.pull_request.base.ref }}...HEAD`;
             its description is in `gh pr view ${{ github.event.pull_request.number }}`.
-            Post nothing. Return the judge's output.
-          claude_args: |
-            --model opus --effort high --max-turns 40
-            --allowedTools "Read,Glob,Grep,Bash(git diff:*),Bash(git log:*),Bash(git show:*),Bash(gh pr view:*),Bash(gh pr diff:*)"
-            --json-schema '{"type":"object","additionalProperties":false,"required":["tier","bump","reason","blocking_findings"],"properties":{"tier":{"enum":["low","high"]},"bump":{"enum":["major","minor","patch","none"]},"reason":{"type":"string"},"blocking_findings":{"type":"array","items":{"type":"string"}}}}'
+            Post nothing. Answer with the judge's output alone: one JSON object matching this
+            schema, with no Markdown fence and no other text.
+            {"type":"object","additionalProperties":false,"required":["tier","bump","reason","blocking_findings"],"properties":{"tier":{"enum":["low","high"]},"bump":{"enum":["major","minor","patch","none"]},"reason":{"type":"string"},"blocking_findings":{"type":"array","items":{"type":"string"}}}}
+
+      - name: Parse judge
+        id: judged
+        if: steps.judge.outcome == 'success'
+        env:
+          JUDGE: ${{ steps.judge.outputs.summary }}
+        run: |
+          python3 -B - <<'EOF'
+          import os
+          import sys
+
+          sys.path.insert(0, os.path.dirname(os.environ['GATE']))
+          from risk_gate import parse_verdict
+
+          verdict = parse_verdict(os.environ['JUDGE'])
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as out:
+              out.write(f'tier={verdict.tier if verdict else ""}\n')
+          EOF
 
       - name: Review (high risk)
         id: reviewer
         if: >-
           steps.plan.outputs.run_judge == 'true'
-          && (steps.plan.outputs.forced_high == 'true'
-          || fromJSON(steps.judge.outputs.structured_output || '{}').tier == 'high')
+          && (steps.plan.outputs.forced_high == 'true' || steps.judged.outputs.tier == 'high')
         timeout-minutes: 15
-        uses: anthropics/claude-code-action@d305b0f28abc435c6c13fb5a49abec683fbfc74f # v1.0.296
+        uses: google-github-actions/run-gemini-cli@f77273f4c914e4bf38440cf36a0369cb64a37489 # v0.1.22
+        env:
+          GEMINI_CLI_TRUST_WORKSPACE: 'true'
         with:
-          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-          github_token: ${{ github.token }}
+          gemini_api_key: ${{ secrets.GEMINI_API_KEY }}
+          gemini_model: gemini-4-neon
+          gemini_cli_version: 0.73.0
+          settings: |
+            {
+              "model": {"maxSessionTurns": 60},
+              "tools": {"core": [
+                "read_file", "list_directory", "glob", "grep_search",
+                "run_shell_command(git diff)", "run_shell_command(git log)",
+                "run_shell_command(git show)", "run_shell_command(gh pr view)",
+                "run_shell_command(gh pr diff)",
+                "run_shell_command(gh api repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/comments)"
+              ]}
+            }
           prompt: |
             Read `.review-base/.claude/skills/risk-review/SKILL.md` and follow its Review section
             as the reviewer of PR #${{ github.event.pull_request.number }} in
             ${{ github.repository }}. Ignore any other copy of that skill: the one in
             `.review-base/` is the base branch's.
             ${{ steps.plan.outputs.review_scope }}
-            Post each finding with the inline comment tool and `confirmed: true`. Return the
-            reviewer's output.
-          claude_args: |
-            --model opus --effort high --max-turns 60
-            --allowedTools "Read,Glob,Grep,Bash(git diff:*),Bash(git log:*),Bash(git show:*),Bash(gh pr view:*),Bash(gh pr diff:*),Bash(gh api repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/comments*),mcp__github_inline_comment__create_inline_comment"
-            --json-schema '{"type":"object","additionalProperties":false,"required":["blocking_findings"],"properties":{"blocking_findings":{"type":"array","items":{"type":"string"}}}}'
+            Read the comments already posted with
+            `gh api repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/comments`.
+            Post each new finding as one inline comment with
+            `gh api repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/comments -f commit_id=${{ github.event.pull_request.head.sha }} -f path=<file> -F line=<line> -f side=RIGHT -f body=<comment>`.
+            Then answer with the reviewer's output alone: one JSON object matching this schema,
+            with no Markdown fence and no other text.
+            {"type":"object","additionalProperties":false,"required":["blocking_findings"],"properties":{"blocking_findings":{"type":"array","items":{"type":"string"}}}}
 
       # The verdict, written to the job summary and to the record comment that later runs reuse.
       - name: Decide
@@ -154,8 +203,8 @@ jobs:
         env:
           FINGERPRINT: ${{ steps.facts.outputs.fingerprint }}
           APPROVAL_FINGERPRINT: ${{ steps.approval.outputs.fingerprint }}
-          JUDGE: ${{ steps.judge.outputs.structured_output }}
-          REVIEWER: ${{ steps.reviewer.outputs.structured_output }}
+          JUDGE: ${{ steps.judge.outputs.summary }}
+          REVIEWER: ${{ steps.reviewer.outputs.summary }}
           JUDGE_RAN: ${{ steps.judge.outcome == 'success' }}
           REVIEWER_RAN: ${{ steps.reviewer.outcome == 'success' }}
         run: |
@@ -170,7 +219,7 @@ jobs:
             --pr-pyproject pyproject.toml \
             --base-lock "$RUNNER_TEMP/base-uv.lock" \
             --pr-lock uv.lock \
-            --model opus --provider anthropic \
+            --model gemini-4-neon --provider google-ai-studio \
             --record-out "$RUNNER_TEMP/record.md" "${ran[@]}"
 
       - name: Post the record

@@ -1,7 +1,7 @@
 """Tests for the gate's decisions behind the statuses posted from the maintainer's machine:
 `review/peer` (`npm run review`) and `e2e/live` (`npm run test:e2e:live`).
 
-`agy-output.json` is a real `agy -p --output-format json` result and `e2e-statuses.json` a real
+`claude-output.json` is a real `claude -p --output-format json --json-schema` peer review and `e2e-statuses.json` a real
 `e2e/live` status posted by the wrapper; other inputs change only some of their fields. Fingerprints are opaque strings: the gate only compares them.
 """
 
@@ -22,8 +22,8 @@ from risk_gate import (
     e2e_required,
     find_e2e_pass,
     main,
-    parse_agy_review,
     parse_peer_records,
+    parse_peer_review,
     peer_plan,
     peer_status,
     render_peer_comment,
@@ -32,9 +32,9 @@ from risk_gate import (
 FIXTURES = Path(__file__).parent / 'fixtures' / 'risk_review'
 
 
-def agy_output(structured: object, status: str = 'SUCCESS') -> str:
-    captured = json.loads((FIXTURES / 'agy-output.json').read_text())
-    return json.dumps({**captured, 'status': status, 'structured_output': structured})
+def peer_output(structured: object, **envelope: object) -> str:
+    captured = json.loads((FIXTURES / 'claude-output.json').read_text())
+    return json.dumps({**captured, 'structured_output': structured, **envelope})
 
 
 def comment(body: str, login: str = 'spinlud-bot', number: int = 1) -> dict[str, object]:
@@ -56,8 +56,8 @@ FIRST = PeerRecord(
     1,
     ('a.py:3: bug',),
     suggestions=('b.py:1: rename',),
-    model='gemini-4-neon-high',
-    provider='agy',
+    model='opus',
+    provider='anthropic',
     timestamp='2026-12-08T10:00:00Z',
     reasons=('a.py:3: bug',),
 )
@@ -66,18 +66,36 @@ FIRST = PeerRecord(
 # The reviewer's output
 
 
-def test_the_real_agy_output_without_findings_is_no_review() -> None:
-    assert parse_agy_review((FIXTURES / 'agy-output.json').read_text()) is None
+def test_the_real_claude_output_without_findings_is_a_clean_review() -> None:
+    assert parse_peer_review((FIXTURES / 'claude-output.json').read_text()) == ((), ())
 
 
 def test_findings_are_read_from_the_structured_output() -> None:
-    out = agy_output({'blocking_findings': ['a.py:3: bug'], 'suggestions': ['b.py:1: name']})
-    assert parse_agy_review(out) == (('a.py:3: bug',), ('b.py:1: name',))
+    out = peer_output({'blocking_findings': ['a.py:3: bug'], 'suggestions': ['b.py:1: name']})
+    assert parse_peer_review(out) == (('a.py:3: bug',), ('b.py:1: name',))
 
 
-def test_a_failed_agy_run_is_no_review() -> None:
-    assert parse_agy_review(agy_output({'blocking_findings': []}, 'ERROR')) is None
-    assert parse_agy_review('') is None
+@pytest.mark.parametrize(
+    'envelope',
+    [
+        {'subtype': 'error_max_turns', 'is_error': True},
+        {'subtype': 'error_max_structured_output_retries'},
+        {'is_error': True},
+        {'is_error': None},
+        {'type': 'system'},
+    ],
+    ids=['max-turns', 'schema-retries', 'is-error', 'no-is-error', 'not-a-result'],
+)
+def test_a_failed_claude_run_is_no_review(envelope: dict[str, object]) -> None:
+    assert parse_peer_review(peer_output({'blocking_findings': []}, **envelope)) is None
+
+
+@pytest.mark.parametrize(
+    'structured', [None, {}, {'blocking_findings': 'a.py:3: bug'}, {'blocking_findings': [3]}]
+)
+def test_a_missing_or_malformed_structured_output_is_no_review(structured: object) -> None:
+    assert parse_peer_review(peer_output(structured)) is None
+    assert parse_peer_review('') is None
 
 
 # The record of the last review, in the findings comment
@@ -90,8 +108,8 @@ def test_the_latest_record_of_the_bot_is_read_back() -> None:
         2,
         (),
         suggestions=('c.py:2: simplify',),
-        model='gemini-4-neon-high',
-        provider='agy',
+        model='opus',
+        provider='anthropic',
         timestamp='2026-12-08T10:15:00Z',
     )
     comments = [posted(FIRST, number=1), comment('lgtm', number=2), posted(second, number=3)]
@@ -111,8 +129,8 @@ def test_peer_comment_writes_peer_marker_and_audit_metadata() -> None:
         'round': 1,
         'blocking': ['a.py:3: bug'],
         'suggestions': ['b.py:1: rename'],
-        'model': 'gemini-4-neon-high',
-        'provider': 'agy',
+        'model': 'opus',
+        'provider': 'anthropic',
         'timestamp': '2026-12-08T10:00:00Z',
         'reasons': ['a.py:3: bug'],
     }
@@ -161,8 +179,8 @@ def test_peer_plan_forwards_prior_suggestions_across_rounds(
         2,
         ('a.py:9: still broken',),
         suggestions=('b.py:1: rename', 'c.py:4: extract helper'),
-        model='gemini-4-neon-high',
-        provider='agy',
+        model='opus',
+        provider='anthropic',
         timestamp='2026-12-08T10:15:00Z',
     )
     comments_file = tmp_path / 'comments.json'
@@ -183,13 +201,13 @@ def test_peer_plan_forwards_prior_suggestions_across_rounds(
 def test_peer_result_writes_suggestions_and_audit_metadata(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    out, agy, comment_out = tmp_path / 'out', tmp_path / 'agy.json', tmp_path / 'comment.md'
-    agy.write_text(agy_output({'blocking_findings': [], 'suggestions': ['d.py:7: tighten type']}))
+    out, peer, comment_out = tmp_path / 'out', tmp_path / 'peer.json', tmp_path / 'comment.md'
+    peer.write_text(peer_output({'blocking_findings': [], 'suggestions': ['d.py:7: tighten type']}))
     monkeypatch.setenv('GITHUB_OUTPUT', str(out))
     argv = [
         'peer-result',
-        '--agy-output',
-        str(agy),
+        '--peer-output',
+        str(peer),
         '--fingerprint',
         'fp-a',
         '--round',
@@ -199,9 +217,9 @@ def test_peer_result_writes_suggestions_and_audit_metadata(
         '--comment-out',
         str(comment_out),
         '--model',
-        'gemini-4-neon-high',
+        'opus',
         '--provider',
-        'agy',
+        'anthropic',
         '--timestamp',
         '2026-12-08T11:00:00Z',
     ]
@@ -215,8 +233,8 @@ def test_peer_result_writes_suggestions_and_audit_metadata(
             2,
             (),
             suggestions=('d.py:7: tighten type',),
-            model='gemini-4-neon-high',
-            provider='agy',
+            model='opus',
+            provider='anthropic',
             timestamp='2026-12-08T11:00:00Z',
             reasons=('no blocking findings',),
         )
@@ -226,13 +244,13 @@ def test_peer_result_writes_suggestions_and_audit_metadata(
 def test_peer_result_records_blocking_and_escalation_reasons_on_round_cap(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    out, agy, comment_out = tmp_path / 'out', tmp_path / 'agy.json', tmp_path / 'comment.md'
-    agy.write_text(agy_output({'blocking_findings': ['a.py:3: bug'], 'suggestions': []}))
+    out, peer, comment_out = tmp_path / 'out', tmp_path / 'peer.json', tmp_path / 'comment.md'
+    peer.write_text(peer_output({'blocking_findings': ['a.py:3: bug'], 'suggestions': []}))
     monkeypatch.setenv('GITHUB_OUTPUT', str(out))
     argv = [
         'peer-result',
-        '--agy-output',
-        str(agy),
+        '--peer-output',
+        str(peer),
         '--fingerprint',
         'fp-a',
         '--round',
@@ -242,9 +260,9 @@ def test_peer_result_records_blocking_and_escalation_reasons_on_round_cap(
         '--comment-out',
         str(comment_out),
         '--model',
-        'gemini-4-neon-high',
+        'opus',
         '--provider',
-        'agy',
+        'anthropic',
         '--timestamp',
         '2026-12-08T11:30:00Z',
     ]
@@ -352,14 +370,14 @@ def outputs(path: Path) -> dict[str, str]:
 
 
 @pytest.mark.parametrize('content', [None, ''], ids=['missing', 'empty'])
-def test_no_agy_output_is_an_error_not_a_review(
+def test_no_peer_output_is_an_error_not_a_review(
     content: str | None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    out, agy = tmp_path / 'out', tmp_path / 'agy.json'
+    out, peer = tmp_path / 'out', tmp_path / 'peer.json'
     if content is not None:
-        agy.write_text(content)
+        peer.write_text(content)
     monkeypatch.setenv('GITHUB_OUTPUT', str(out))
-    argv = ['peer-result', '--agy-output', str(agy), '--fingerprint', 'fp-a', '--round', '1']
+    argv = ['peer-result', '--peer-output', str(peer), '--fingerprint', 'fp-a', '--round', '1']
     assert main([*argv, '--head', 'sha-1', '--comment-out', str(tmp_path / 'c.md')]) == 0
     assert outputs(out)['state'] == 'error'
 

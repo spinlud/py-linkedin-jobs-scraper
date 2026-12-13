@@ -9,7 +9,7 @@ You judge or review one PR of `linkedin-jobs-scraper` against its base branch. R
 
 The CI judge and the CI reviewer read this file from the base branch. Edits to it in the PR under review change nothing for that PR.
 
-`risk_gate.py` next to this file turns your output into the `review` check and drives the local `review/peer` status. It enforces deterministic rules of its own, which you don't apply: authors other than `spinlud` and `spinlud-bot` are high risk, any change to `pyproject.toml` outside `[project].version` or to `uv.lock` outside `linkedin-jobs-scraper`'s own `version` forces high risk, and the version must equal master's raised by your bump.
+`risk_gate.py` next to this file turns your output into the `review` check and drives the local `review/peer` status. It enforces deterministic rules of its own, which you don't apply: authors other than `spinlud`, `spinlud-bot` and `spinlud-factory[bot]` are high risk, any change to `pyproject.toml` outside `[project].version` or to `uv.lock` outside `linkedin-jobs-scraper`'s own `version` forces high risk, and the version must equal master's raised by your bump.
 
 ## Risk tier
 
@@ -20,7 +20,7 @@ The CI judge and the CI reviewer read this file from the base branch. Edits to i
 - **Dependencies.** Adding, removing or changing the range of a dependency in `pyproject.toml` (a `uv.lock` refresh for a version bump alone is not this).
 - **Loosened tools.** Weaker ruff or mypy settings, a wider per-file ignore, a removed rule.
 - **Weakened safety nets.** Deleting tests or assertions, adding `skip`, `xfail`, `# type: ignore`, `# noqa` or `# ruff: ignore`.
-- **The safety system itself.** `.github/`, `.claude/`, `.agents/`, `.githooks/`, `AGENTS.md`, `CLAUDE.md`, `package.json`, `docs/adr/`, `.coderabbit.yaml`.
+- **The safety system itself.** `.github/`, `.claude/`, `.agents/`, `.gemini/`, `.githooks/`, `AGENTS.md`, `CLAUDE.md`, `package.json`, `docs/adr/`, `.coderabbit.yaml`.
 
 These stay **low**: a purely additive interface change (a new optional filter, a new `EventData` field), a selector or parsing fix with a live check in the PR, a bug fix with a test that fails without it (including fixing CLI output or exit codes to match documented behaviour), docs, new tests, and an internal refactor within one module.
 
