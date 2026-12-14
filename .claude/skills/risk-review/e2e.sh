@@ -28,14 +28,30 @@ if [ -n "$(val description)" ]; then
 fi
 
 export LI_CHROME_USER_DATA_DIR=${LI_CHROME_USER_DATA_DIR:-$HOME/.lijs/chrome-profile}
+lock="$LI_CHROME_USER_DATA_DIR/SingletonLock"
 if [ -n "${LI_E2E_LOCK_FILE:-}" ]; then
-  # Sandboxes that share one profile run the live suite under this lock, one at a time. Chrome
-  # inherits it, so a Singleton* file found while holding the lock was left by a killed Chrome.
+  # Sandboxes that share one profile run the live suite under this lock, one at a time. The lock
+  # ends with e2e.sh: Chrome does not inherit it, and `lijs` CLI runs on the profile never take it.
+  command -v flock > /dev/null || die 'LI_E2E_LOCK_FILE needs flock(1)'
   exec 9>> "$LI_E2E_LOCK_FILE"
   flock -n 9 || { echo "Waiting for the live run holding $LI_E2E_LOCK_FILE..."; flock 9; }
-  rm -f "$LI_CHROME_USER_DATA_DIR"/Singleton{Lock,Cookie,Socket}
+  # SingletonLock points at <hostname>-<pid> of the Chrome that holds the profile. In this
+  # sandbox, a dead pid means a killed Chrome. From another sandbox, a closing Chrome removes it
+  # within seconds, so one still there after a minute was left by a killed Chrome.
+  if [ -L "$lock" ]; then
+    owner=$(readlink "$lock")
+    if [ "${owner%-*}" = "$HOSTNAME" ]; then
+      kill -0 "${owner##*-}" 2> /dev/null && die "Chrome ${owner##*-} is using $LI_CHROME_USER_DATA_DIR"
+    else
+      echo "Waiting for the Chrome of $owner to release $LI_CHROME_USER_DATA_DIR..."
+      for _ in $(seq 60); do
+        [ -L "$lock" ] || break
+        sleep 1
+      done
+    fi
+    rm -f "$LI_CHROME_USER_DATA_DIR"/Singleton{Lock,Cookie,Socket}
+  fi
 fi
-lock="$LI_CHROME_USER_DATA_DIR/SingletonLock"
 { [ -L "$lock" ] || [ -e "$lock" ]; } && die "another Chrome is using $LI_CHROME_USER_DATA_DIR"
 
 npm run test:e2e -- --junitxml="$tmp/e2e.xml" || true

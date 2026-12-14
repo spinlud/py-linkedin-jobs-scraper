@@ -11,6 +11,7 @@ import fcntl
 import json
 import os
 import shutil
+import socket
 import subprocess
 import sys
 from pathlib import Path
@@ -718,17 +719,26 @@ def _live_run(tmp_path: Path, extra_env: dict[str, str]) -> tuple[subprocess.Pop
     return process, npm_log
 
 
-def _stale_profile(tmp_path: Path) -> Path:
-    """A profile left by a killed Chrome: its `SingletonLock` points at a process that is gone."""
+def _locked_profile(tmp_path: Path, owner: str) -> Path:
+    """A profile whose `SingletonLock` points at `owner` (`<hostname>-<pid>`), as Chrome leaves it."""
     profile = tmp_path / 'chrome-profile'
     profile.mkdir()
-    (profile / 'SingletonLock').symlink_to('sandbox-1234')
+    (profile / 'SingletonLock').symlink_to(owner)
     (profile / 'SingletonCookie').symlink_to('5678')
     return profile
 
 
+def _dead_pid() -> int:
+    finished = subprocess.Popen(['true'])
+    finished.wait()
+    return finished.pid
+
+
+E2E_LOCK = 'e2e.lock'
+
+
 def test_without_the_e2e_lock_a_leftover_profile_lock_stops_the_run(tmp_path: Path) -> None:
-    profile = _stale_profile(tmp_path)
+    profile = _locked_profile(tmp_path, f'{socket.gethostname()}-{_dead_pid()}')
     process, npm_log = _live_run(tmp_path, {})
     _, stderr = process.communicate(timeout=60)
     assert process.returncode != 0
@@ -737,11 +747,11 @@ def test_without_the_e2e_lock_a_leftover_profile_lock_stops_the_run(tmp_path: Pa
 
 
 @needs_flock
-def test_under_the_e2e_lock_a_leftover_profile_lock_is_cleared_and_the_suite_runs_locked(
+def test_under_the_e2e_lock_a_profile_lock_of_a_dead_chrome_here_is_cleared_and_the_suite_runs_locked(
     tmp_path: Path,
 ) -> None:
-    profile = _stale_profile(tmp_path)
-    process, npm_log = _live_run(tmp_path, {'LI_E2E_LOCK_FILE': str(tmp_path / 'e2e.lock')})
+    profile = _locked_profile(tmp_path, f'{socket.gethostname()}-{_dead_pid()}')
+    process, npm_log = _live_run(tmp_path, {'LI_E2E_LOCK_FILE': str(tmp_path / E2E_LOCK)})
     process.communicate(timeout=60)
     assert not (profile / 'SingletonLock').is_symlink()
     assert not (profile / 'SingletonCookie').is_symlink()
@@ -750,8 +760,35 @@ def test_under_the_e2e_lock_a_leftover_profile_lock_is_cleared_and_the_suite_run
 
 
 @needs_flock
+def test_under_the_e2e_lock_a_profile_lock_of_a_live_chrome_here_stops_the_run(
+    tmp_path: Path,
+) -> None:
+    profile = _locked_profile(tmp_path, f'{socket.gethostname()}-{os.getpid()}')
+    process, npm_log = _live_run(tmp_path, {'LI_E2E_LOCK_FILE': str(tmp_path / E2E_LOCK)})
+    _, stderr = process.communicate(timeout=60)
+    assert process.returncode != 0
+    assert f'Chrome {os.getpid()} is using {profile}' in stderr
+    assert (profile / 'SingletonLock').is_symlink()
+    assert not npm_log.exists()
+
+
+@needs_flock
+def test_under_the_e2e_lock_a_profile_lock_from_another_sandbox_is_waited_for(
+    tmp_path: Path,
+) -> None:
+    profile = _locked_profile(tmp_path, 'other-sandbox-1234')
+    process, npm_log = _live_run(tmp_path, {'LI_E2E_LOCK_FILE': str(tmp_path / E2E_LOCK)})
+    assert process.stdout is not None
+    assert process.stdout.readline().startswith('Waiting for the Chrome of other-sandbox-1234')
+    assert not npm_log.exists()
+    (profile / 'SingletonLock').unlink()
+    process.communicate(timeout=60)
+    assert npm_log.read_text().startswith('run test:e2e ')
+
+
+@needs_flock
 def test_a_live_run_waits_for_the_one_holding_the_e2e_lock(tmp_path: Path) -> None:
-    lock_file = tmp_path / 'e2e.lock'
+    lock_file = tmp_path / E2E_LOCK
     with lock_file.open('a') as held:
         fcntl.flock(held, fcntl.LOCK_EX)
         process, npm_log = _live_run(tmp_path, {'LI_E2E_LOCK_FILE': str(lock_file)})
