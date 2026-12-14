@@ -10,7 +10,14 @@ die() {
   exit 1
 }
 
-pr=${1:-$(gh pr view --repo "$repo" --json number -q .number)} || die 'no PR for this branch'
+if [ -n "${1:-}" ]; then
+  pr=$1
+else
+  branch=$(git branch --show-current)
+  [ -n "$branch" ] || die 'detached HEAD: pass the PR number'
+  pr=$(gh pr list --repo "$repo" --head "$branch" --json number -q '.[0].number')
+  [ -n "$pr" ] || die 'no PR for this branch'
+fi
 read -r base head < <(gh pr view "$pr" --repo "$repo" --json baseRefName,headRefOid -q '"\(.baseRefName) \(.headRefOid)"')
 git fetch --quiet origin "$base"
 [ "$(git rev-parse HEAD)" = "$head" ] || die "HEAD is not the head of PR #$pr ($head): push or pull first"

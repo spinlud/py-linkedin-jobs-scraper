@@ -585,3 +585,58 @@ def test_e2e_wrapper_requires_live_run_when_renaming_non_allowlisted_file_into_a
     assert npm_log.is_file()
     assert 'test:e2e' in npm_log.read_text()
     assert not status_log.exists()
+
+
+# Finding the PR of the current branch
+
+
+def _wrapper_run(tmp_path: Path, *, detached: bool) -> tuple[subprocess.CompletedProcess[str], str]:
+    """Runs `e2e.sh` with no PR number on branch `feature` (or a detached HEAD) against a `gh`
+    stub that answers `pr list` with PR 7 and logs every call; returns the run and the log."""
+    skill_dir = Path(__file__).resolve().parents[2] / '.claude' / 'skills' / 'risk-review'
+    repo = tmp_path / 'repo'
+    repo.mkdir()
+    _git_in(repo, 'init', '-b', 'master')
+    (repo / 'README.md').write_text('x\n')
+    _git_in(repo, 'add', '.')
+    _git_in(repo, 'commit', '-m', 'base')
+    _git_in(repo, 'checkout', '-b', 'feature')
+    if detached:
+        _git_in(repo, 'checkout', '--detach')
+
+    gh_log = tmp_path / 'gh.log'
+    fake_bin = tmp_path / 'bin'
+    fake_bin.mkdir()
+    gh_stub = fake_bin / 'gh'
+    gh_stub.write_text(
+        '#!/usr/bin/env bash\n'
+        f'printf "%s\\n" "$*" >> "{gh_log}"\n'
+        'if [ "$1 $2" = "pr list" ]; then echo 7; exit 0; fi\n'
+        'exit 1\n'
+    )
+    gh_stub.chmod(0o755)
+    env = _git_env()
+    env['PATH'] = f'{fake_bin}:{env.get("PATH", "")}'
+    result = subprocess.run(
+        ['bash', str(skill_dir / 'e2e.sh')],
+        cwd=repo,
+        capture_output=True,
+        text=True,
+        env=env,
+        check=False,
+    )
+    return result, gh_log.read_text() if gh_log.is_file() else ''
+
+
+def test_the_wrapper_finds_the_pr_of_the_current_branch(tmp_path: Path) -> None:
+    _, calls = _wrapper_run(tmp_path, detached=False)
+    lookup, after = calls.splitlines()[:2]
+    assert lookup.startswith('pr list --repo spinlud/py-linkedin-jobs-scraper --head feature ')
+    assert after.startswith('pr view 7 ')
+
+
+def test_a_detached_head_needs_the_pr_number(tmp_path: Path) -> None:
+    result, calls = _wrapper_run(tmp_path, detached=True)
+    assert result.returncode != 0
+    assert 'detached HEAD: pass the PR number' in result.stderr
+    assert calls == ''
