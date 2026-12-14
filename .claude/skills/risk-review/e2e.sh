@@ -3,7 +3,8 @@
 # `npm run test:e2e:live [PR]`: runs the live suite on the PR head with the signed-in test profile
 # and sets `e2e/live` on it when every test passed. An earlier pass on the same fingerprint is
 # reused without a live run, and a PR that touches only allowlisted non-runtime, non-live-e2e paths
-# passes without one.
+# passes without one. With `LI_E2E_LOCK_FILE` set, live runs that share the profile queue on that
+# file with flock(1).
 # shellcheck source=common.sh
 source "$(dirname "$0")/common.sh"
 
@@ -27,6 +28,13 @@ if [ -n "$(val description)" ]; then
 fi
 
 export LI_CHROME_USER_DATA_DIR=${LI_CHROME_USER_DATA_DIR:-$HOME/.lijs/chrome-profile}
+if [ -n "${LI_E2E_LOCK_FILE:-}" ]; then
+  # Sandboxes that share one profile run the live suite under this lock, one at a time. Chrome
+  # inherits it, so a Singleton* file found while holding the lock was left by a killed Chrome.
+  exec 9>> "$LI_E2E_LOCK_FILE"
+  flock -n 9 || { echo "Waiting for the live run holding $LI_E2E_LOCK_FILE..."; flock 9; }
+  rm -f "$LI_CHROME_USER_DATA_DIR"/Singleton{Lock,Cookie,Socket}
+fi
 lock="$LI_CHROME_USER_DATA_DIR/SingletonLock"
 { [ -L "$lock" ] || [ -e "$lock" ]; } && die "another Chrome is using $LI_CHROME_USER_DATA_DIR"
 
