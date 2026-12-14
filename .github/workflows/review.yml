@@ -28,6 +28,7 @@ jobs:
       issues: write
       pull-requests: write
       statuses: write
+      actions: write
     env:
       GH_TOKEN: ${{ github.token }}
       PR: ${{ github.event.pull_request.number }}
@@ -284,6 +285,19 @@ jobs:
           -f context=review/peer
           -f "description=$DESCRIPTION"
           -f "target_url=$TARGET_URL" > /dev/null
+
+      # The merge box shows the `review` check of the latest `pull_request` run, which a review
+      # submission does not re-run: once the verdict passes here, re-run that check if it failed.
+      - name: Re-run the failed pull_request check
+        if: >-
+          github.event_name == 'pull_request_review'
+          && steps.decide.outcome == 'success'
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          run=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/review.yml/runs?event=pull_request&head_sha=$HEAD_SHA&per_page=1" \
+            -q '.workflow_runs[0] | select(.conclusion == "failure") | .id')
+          [ -z "$run" ] || gh api -X POST "repos/$GITHUB_REPOSITORY/actions/runs/$run/rerun" > /dev/null
 
       - name: Verdict
         if: always()
