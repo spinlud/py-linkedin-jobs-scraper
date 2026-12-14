@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
 # shellcheck source-path=SCRIPTDIR
-# `npm run review [PR]`: local peer review (Gemini 4 Neon via `agy`) reviews the PR of the current
-# branch with the base branch's risk-review skill, posts its findings as a comment and sets
+# `npm run review [PR]`: peer review (Claude Opus via `claude -p`, on the subscription in
+# `CLAUDE_CODE_OAUTH_TOKEN` or the local login) reviews the PR of the current branch with the base
+# branch's risk-review skill, posts its findings as a comment and sets
 # `review/peer` on the PR head. The gate decides whether to reuse the last review, which round this
 # is and when the maintainer takes over.
 # shellcheck source=common.sh
 source "$(dirname "$0")/common.sh"
 
-model=gemini-4-neon-high
-provider=agy
+model=opus
+provider=anthropic
 
 gh api --paginate "repos/$repo/issues/$pr/comments" | jq -s add > "$tmp/comments.json"
 gate peer-plan --comments "$tmp/comments.json" --fingerprint "$fingerprint"
@@ -56,12 +57,17 @@ suggestions. The PR's own changes are in $tmp/pr.diff. $scope
 $(cat "$tmp/SKILL.md")"
 schema='{"type":"object","additionalProperties":false,"required":["blocking_findings","suggestions"],"properties":{"blocking_findings":{"type":"array","items":{"type":"string"}},"suggestions":{"type":"array","items":{"type":"string"}}}}'
 
+# Read-only tools, and user settings only: the checkout's `.claude/` belongs to the PR under review.
+limit=()
+command -v timeout > /dev/null && limit=(timeout 30m)
 echo "Peer review ($model) of PR #$pr, round $round..."
-agy -p "$prompt" --model "$model" --effort high --output-format json \
-  --json-schema "$schema" --disable-slash-commands --add-dir "$tmp" --print-timeout 30m \
-  > "$tmp/agy.json" || true
+${limit[@]+"${limit[@]}"} claude -p "$prompt" --model "$model" --effort high \
+  --output-format json --json-schema "$schema" --disable-slash-commands --setting-sources user \
+  --add-dir "$tmp" --max-turns 60 \
+  --allowedTools 'Read,Glob,Grep,Bash(git diff:*),Bash(git log:*),Bash(git show:*)' \
+  > "$tmp/peer.json" || true
 
-gate peer-result --agy-output "$tmp/agy.json" --fingerprint "$fingerprint" --round "$round" \
+gate peer-result --peer-output "$tmp/peer.json" --fingerprint "$fingerprint" --round "$round" \
   --head "$head" --comment-out "$tmp/comment.md" --model "$model" --provider "$provider"
 state=$(val state)
 url=

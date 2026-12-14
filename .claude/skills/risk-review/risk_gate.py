@@ -16,7 +16,7 @@ Usage (each JSON argument is a file holding `gh api` output):
   risk_gate.py approval-commit --reviews R
   risk_gate.py fingerprint --base REF [--head REF]
   risk_gate.py peer-plan --comments C [--fingerprint FP]
-  risk_gate.py peer-result --agy-output A --fingerprint FP --round N --head SHA --comment-out O
+  risk_gate.py peer-result --peer-output A --fingerprint FP --round N --head SHA --comment-out O
       [--model M] [--provider P] [--timestamp TS]
   risk_gate.py e2e-reuse --statuses S [--fingerprint FP]
   risk_gate.py e2e-required --changed-files F
@@ -42,15 +42,17 @@ from xml.etree import ElementTree
 
 MAINTAINER = 'spinlud'
 BOT = 'spinlud-bot'
+# The GitHub App the self-hosted factory opens PRs with.
+FACTORY_APP = 'spinlud-factory[bot]'
 PACKAGE_NAME = 'linkedin-jobs-scraper'
-TRUSTED_AUTHORS = frozenset({MAINTAINER, BOT})
+TRUSTED_AUTHORS = frozenset({MAINTAINER, BOT, FACTORY_APP})
 # Author of the record comment: the workflow posts it with GITHUB_TOKEN.
 RECORD_AUTHOR = 'github-actions[bot]'
 RECORD_MARKER = '<!-- risk-review '
-DEFAULT_CI_MODEL = 'opus'
-DEFAULT_CI_PROVIDER = 'anthropic'
-DEFAULT_PEER_MODEL = 'gemini-4-neon-high'
-DEFAULT_PEER_PROVIDER = 'agy'
+DEFAULT_CI_MODEL = 'gemini-4-neon'
+DEFAULT_CI_PROVIDER = 'google-ai-studio'
+DEFAULT_PEER_MODEL = 'opus'
+DEFAULT_PEER_PROVIDER = 'anthropic'
 
 Tier = Literal['low', 'high']
 Bump = Literal['major', 'minor', 'patch', 'none']
@@ -374,12 +376,24 @@ def _strings(value: object) -> tuple[str, ...] | None:
     return items if len(items) == len(value) else None
 
 
-def parse_verdict(text: str | None) -> Verdict | None:
-    """The judge's structured output, or None when it is missing or malformed."""
+# One Markdown code fence around the whole output, as models without schema enforcement add.
+_FENCE = re.compile(r'\A\s*```[a-z]*[ \t]*\n(.*)\n[ \t]*```\s*\Z', re.DOTALL)
+
+
+def _model_json(text: str | None) -> object:
+    """A model's JSON output, unwrapped from one Markdown code fence; None when it is not JSON."""
+    text = text or ''
+    fenced = _FENCE.match(text)
     try:
-        obj: object = json.loads(text or '')
+        obj: object = json.loads(fenced.group(1) if fenced else text)
     except ValueError:
         return None
+    return obj
+
+
+def parse_verdict(text: str | None) -> Verdict | None:
+    """The judge's output, or None when it is missing or malformed."""
+    obj = _model_json(text)
     tier, bump, reason = _tier(_get(obj, 'tier')), _bump(_get(obj, 'bump')), _get(obj, 'reason')
     blocking = _strings(_get(obj, 'blocking_findings'))
     if tier is None or bump is None or not isinstance(reason, str) or blocking is None:
@@ -389,11 +403,7 @@ def parse_verdict(text: str | None) -> Verdict | None:
 
 def parse_findings(text: str | None) -> tuple[str, ...] | None:
     """The reviewer's open blocking findings, or None when its output is missing or malformed."""
-    try:
-        obj: object = json.loads(text or '')
-    except ValueError:
-        return None
-    return _strings(_get(obj, 'blocking_findings'))
+    return _strings(_get(_model_json(text), 'blocking_findings'))
 
 
 # The record of the last model run, kept in a PR comment
@@ -645,14 +655,18 @@ STATUS_LIMIT = 140
 StatusState = Literal['success', 'failure']
 
 
-def parse_agy_review(text: str | None) -> tuple[tuple[str, ...], tuple[str, ...]] | None:
-    """Blocking findings and suggestions of an `agy --output-format json` run, or None when the
-    run failed or its structured output is missing or malformed."""
+def parse_peer_review(text: str | None) -> tuple[tuple[str, ...], tuple[str, ...]] | None:
+    """Blocking findings and suggestions of a `claude -p --output-format json --json-schema` run,
+    or None when the run failed or its structured output is missing or malformed."""
     try:
         obj: object = json.loads(text or '')
     except ValueError:
         return None
-    if _get(obj, 'status') != 'SUCCESS':
+    if (
+        _get(obj, 'type') != 'result'
+        or _get(obj, 'subtype') != 'success'
+        or _get(obj, 'is_error') is not False
+    ):
         return None
     blocking = _strings(_get(obj, 'structured_output', 'blocking_findings'))
     suggestions = _strings(_get(obj, 'structured_output', 'suggestions'))
@@ -685,7 +699,7 @@ def _strip_peer_marker(body: str) -> str | None:
 
 
 def parse_peer_records(comments: object) -> list[PeerRecord]:
-    """All peer-review records in `GET issues/{n}/comments`, posted by the bot or the maintainer.
+    """All peer-review records in `GET issues/{n}/comments`, posted by a trusted author.
 
     Accepts both `<!-- peer-review ... -->` and legacy `<!-- neon-review ... -->` records.
     """
@@ -1092,8 +1106,8 @@ def _peer_plan_command(args: argparse.Namespace) -> int:
 
 
 def _peer_result_command(args: argparse.Namespace) -> int:
-    agy_output = Path(args.agy_output)
-    review = parse_agy_review(agy_output.read_text() if agy_output.is_file() else None)
+    peer_output = Path(args.peer_output)
+    review = parse_peer_review(peer_output.read_text() if peer_output.is_file() else None)
     if review is None:
         _output(state='error', description='the peer review could not run', escalate='false')
         return 0
@@ -1186,7 +1200,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     peer.add_argument('--fingerprint', default='')
     result = commands.add_parser('peer-result')
     result.set_defaults(handler=_peer_result_command)
-    for option in ('--agy-output', '--fingerprint', '--head', '--comment-out'):
+    for option in ('--peer-output', '--fingerprint', '--head', '--comment-out'):
         result.add_argument(option, required=True)
     result.add_argument('--round', type=int, required=True)
     result.add_argument('--model', default=DEFAULT_PEER_MODEL)

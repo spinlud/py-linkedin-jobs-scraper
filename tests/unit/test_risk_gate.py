@@ -28,6 +28,7 @@ from risk_gate import (
     main,
     normalize_pyproject,
     normalize_uv_lock,
+    parse_findings,
     parse_pull,
     parse_record,
     parse_verdict,
@@ -103,8 +104,11 @@ def test_only_the_bot_and_the_maintainer_are_trusted(pr: int, trusted: bool) -> 
     assert pull(pr).trusted is trusted
 
 
-@pytest.mark.parametrize('login, trusted', [('spinlud-bot', True), ('sghiaseddin', False)])
-def test_a_same_repo_branch_is_trusted_only_for_the_bot_or_the_maintainer(
+@pytest.mark.parametrize(
+    'login, trusted',
+    [('spinlud-bot', True), ('spinlud-factory[bot]', True), ('sghiaseddin', False)],
+)
+def test_a_same_repo_branch_is_trusted_only_for_the_bots_or_the_maintainer(
     login: str, trusted: bool
 ) -> None:
     captured = load('pr-206-pull.json')
@@ -804,6 +808,38 @@ def test_a_missing_or_malformed_judge_result_fails(output: str | None) -> None:
 def test_the_judges_structured_output_is_read() -> None:
     output = '{"tier": "low", "bump": "patch", "reason": "fix", "blocking_findings": []}'
     assert parse_verdict(output) == Verdict('low', 'patch', 'fix')
+
+
+JUDGE_JSON = '{"tier": "high", "bump": "none", "reason": "r", "blocking_findings": ["x"]}'
+
+
+@pytest.mark.parametrize(
+    'output',
+    [f'```json\n{JUDGE_JSON}\n```', f'```\n{JUDGE_JSON}\n```\n', f'\n```json\n{JUDGE_JSON}\n```  '],
+    ids=['json-fence', 'bare-fence', 'padded'],
+)
+def test_one_markdown_fence_around_the_judges_output_is_unwrapped(output: str) -> None:
+    assert parse_verdict(output) == Verdict('high', 'none', 'r', ('x',))
+
+
+@pytest.mark.parametrize(
+    'output',
+    [
+        f'Here is the verdict:\n```json\n{JUDGE_JSON}\n```',
+        f'```json\n{JUDGE_JSON}',
+        f'`{JUDGE_JSON}`',
+    ],
+    ids=['prose-before', 'unclosed', 'inline-code'],
+)
+def test_output_that_is_more_than_one_fenced_json_object_fails(output: str) -> None:
+    assert parse_verdict(output) is None
+
+
+def test_the_reviewers_fenced_output_is_unwrapped_and_its_schema_still_checked() -> None:
+    finding = 'a.py:3: a ```code``` sample'
+    fenced = f'```json\n{{"blocking_findings": ["{finding}"]}}\n```'
+    assert parse_findings(fenced) == (finding,)
+    assert parse_findings('```json\n{"blocking_findings": [3]}\n```') is None
 
 
 # Reuse
