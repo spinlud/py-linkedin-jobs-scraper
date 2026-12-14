@@ -37,7 +37,8 @@ if [ -n "${LI_E2E_LOCK_FILE:-}" ]; then
   flock -n 9 || { echo "Waiting for the live run holding $LI_E2E_LOCK_FILE..."; flock 9; }
   # SingletonLock points at <hostname>-<pid> of the Chrome that holds the profile. In this
   # sandbox, a dead pid means a killed Chrome. From another sandbox, a closing Chrome removes it
-  # within seconds, so one still there after a minute was left by a killed Chrome.
+  # within seconds, so one still there after a minute was left by a killed Chrome, or belongs to a
+  # `lijs` run in that sandbox, which this cannot tell apart.
   if [ -L "$lock" ]; then
     owner=$(readlink "$lock")
     if [ "${owner%-*}" = "$HOSTNAME" ]; then
