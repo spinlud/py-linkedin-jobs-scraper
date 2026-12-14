@@ -288,7 +288,9 @@ jobs:
 
       # The merge box shows the `review` check of the latest `pull_request` run, which a review
       # submission does not re-run: once the verdict passes here, re-run that check if it failed.
+      # A failed re-run leaves this run's verdict as it is.
       - name: Re-run the failed pull_request check
+        continue-on-error: true
         if: >-
           github.event_name == 'pull_request_review'
           && steps.decide.outcome == 'success'
