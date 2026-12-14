@@ -7,8 +7,11 @@
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
+import shutil
+import socket
 import subprocess
 import sys
 from pathlib import Path
@@ -640,3 +643,157 @@ def test_a_detached_head_needs_the_pr_number(tmp_path: Path) -> None:
     assert result.returncode != 0
     assert 'detached HEAD: pass the PR number' in result.stderr
     assert calls == ''
+
+
+# Queueing live runs that share a profile (`LI_E2E_LOCK_FILE`)
+
+needs_flock = pytest.mark.skipif(shutil.which('flock') is None, reason='flock(1) is Linux-only')
+
+
+def _live_run(tmp_path: Path, extra_env: dict[str, str]) -> tuple[subprocess.Popen[str], Path]:
+    """Starts `e2e.sh 1` on a PR that changes runtime code, so a live run is required, with a `gh`
+    stub that reports no earlier pass and an `npm` stub that logs its arguments and whether
+    `LI_E2E_LOCK_FILE` was held while it ran; returns the process and the npm log."""
+    skill_dir = Path(__file__).resolve().parents[2] / '.claude' / 'skills' / 'risk-review'
+    origin = tmp_path / 'origin.git'
+    origin.mkdir()
+    _git_in(origin, 'init', '--bare', '-b', 'master')
+    repo = tmp_path / 'repo'
+    repo.mkdir()
+    _git_in(repo, 'init', '-b', 'master')
+    _git_in(repo, 'remote', 'add', 'origin', str(origin))
+    base_skill = repo / '.claude' / 'skills' / 'risk-review'
+    base_skill.mkdir(parents=True)
+    (base_skill / 'risk_gate.py').write_text((skill_dir / 'risk_gate.py').read_text())
+    (base_skill / 'SKILL.md').write_text('# Risk review\n')
+    _git_in(repo, 'add', '.')
+    _git_in(repo, 'commit', '-m', 'base')
+    _git_in(repo, 'push', '-u', 'origin', 'master')
+    _git_in(repo, 'checkout', '-b', 'pr')
+    (repo / 'linkedin_jobs_scraper').mkdir()
+    (repo / 'linkedin_jobs_scraper' / 'scraper.py').write_text('x = 1\n')
+    _git_in(repo, 'add', '.')
+    _git_in(repo, 'commit', '-m', 'runtime change')
+    head_sha = _git_in(repo, 'rev-parse', 'HEAD').strip()
+
+    fake_bin = tmp_path / 'bin'
+    fake_bin.mkdir()
+    (fake_bin / 'python3').symlink_to(Path(sys.executable))
+    gh_stub = fake_bin / 'gh'
+    gh_stub.write_text(
+        '#!/usr/bin/env bash\n'
+        'if [ "$1" = pr ] && [ "$2" = view ]; then\n'
+        f'  printf "master %s\\n" "{head_sha}"; exit 0\n'
+        'fi\n'
+        'case "$*" in\n'
+        f'  *"/pulls/"*"/commits"*) printf "%s\\n" "{head_sha}" ;;\n'
+        '  *"/commits/"*"/statuses"*) printf "[]\\n" ;;\n'
+        '  *) exit 1 ;;\n'
+        'esac\n'
+    )
+    gh_stub.chmod(0o755)
+    npm_log = tmp_path / 'npm.log'
+    npm_stub = fake_bin / 'npm'
+    npm_stub.write_text(
+        '#!/usr/bin/env bash\n'
+        f'printf "%s\\n" "$*" >> "{npm_log}"\n'
+        'if [ -n "${LI_E2E_LOCK_FILE:-}" ] && ! flock -n "$LI_E2E_LOCK_FILE" true; then\n'
+        f'  echo "lock held" >> "{npm_log}"\n'
+        'fi\n'
+        'exit 1\n'
+    )
+    npm_stub.chmod(0o755)
+
+    env = _git_env()
+    env['PATH'] = f'{fake_bin}:{env.get("PATH", "")}'
+    env['LI_CHROME_USER_DATA_DIR'] = str(tmp_path / 'chrome-profile')
+    env.update(extra_env)
+    process = subprocess.Popen(
+        ['bash', str(skill_dir / 'e2e.sh'), '1'],
+        cwd=repo,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        env=env,
+    )
+    return process, npm_log
+
+
+def _locked_profile(tmp_path: Path, owner: str) -> Path:
+    """A profile whose `SingletonLock` points at `owner` (`<hostname>-<pid>`), as Chrome leaves it."""
+    profile = tmp_path / 'chrome-profile'
+    profile.mkdir()
+    (profile / 'SingletonLock').symlink_to(owner)
+    (profile / 'SingletonCookie').symlink_to('5678')
+    return profile
+
+
+def _dead_pid() -> int:
+    finished = subprocess.Popen(['true'])
+    finished.wait()
+    return finished.pid
+
+
+E2E_LOCK = 'e2e.lock'
+
+
+def test_without_the_e2e_lock_a_leftover_profile_lock_stops_the_run(tmp_path: Path) -> None:
+    profile = _locked_profile(tmp_path, f'{socket.gethostname()}-{_dead_pid()}')
+    process, npm_log = _live_run(tmp_path, {})
+    _, stderr = process.communicate(timeout=60)
+    assert process.returncode != 0
+    assert f'another Chrome is using {profile}' in stderr
+    assert not npm_log.exists()
+
+
+@needs_flock
+def test_under_the_e2e_lock_a_profile_lock_of_a_dead_chrome_here_is_cleared_and_the_suite_runs_locked(
+    tmp_path: Path,
+) -> None:
+    profile = _locked_profile(tmp_path, f'{socket.gethostname()}-{_dead_pid()}')
+    process, npm_log = _live_run(tmp_path, {'LI_E2E_LOCK_FILE': str(tmp_path / E2E_LOCK)})
+    process.communicate(timeout=60)
+    assert not (profile / 'SingletonLock').is_symlink()
+    assert not (profile / 'SingletonCookie').is_symlink()
+    assert npm_log.read_text().splitlines()[1:] == ['lock held']
+    assert npm_log.read_text().startswith('run test:e2e ')
+
+
+@needs_flock
+def test_under_the_e2e_lock_a_profile_lock_of_a_live_chrome_here_stops_the_run(
+    tmp_path: Path,
+) -> None:
+    profile = _locked_profile(tmp_path, f'{socket.gethostname()}-{os.getpid()}')
+    process, npm_log = _live_run(tmp_path, {'LI_E2E_LOCK_FILE': str(tmp_path / E2E_LOCK)})
+    _, stderr = process.communicate(timeout=60)
+    assert process.returncode != 0
+    assert f'Chrome {os.getpid()} is using {profile}' in stderr
+    assert (profile / 'SingletonLock').is_symlink()
+    assert not npm_log.exists()
+
+
+@needs_flock
+def test_under_the_e2e_lock_a_profile_lock_from_another_sandbox_is_waited_for(
+    tmp_path: Path,
+) -> None:
+    profile = _locked_profile(tmp_path, 'other-sandbox-1234')
+    process, npm_log = _live_run(tmp_path, {'LI_E2E_LOCK_FILE': str(tmp_path / E2E_LOCK)})
+    assert process.stdout is not None
+    assert process.stdout.readline().startswith('Waiting for the Chrome of other-sandbox-1234')
+    assert not npm_log.exists()
+    (profile / 'SingletonLock').unlink()
+    process.communicate(timeout=60)
+    assert npm_log.read_text().startswith('run test:e2e ')
+
+
+@needs_flock
+def test_a_live_run_waits_for_the_one_holding_the_e2e_lock(tmp_path: Path) -> None:
+    lock_file = tmp_path / E2E_LOCK
+    with lock_file.open('a') as held:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        process, npm_log = _live_run(tmp_path, {'LI_E2E_LOCK_FILE': str(lock_file)})
+        assert process.stdout is not None
+        assert process.stdout.readline().startswith(f'Waiting for the live run holding {lock_file}')
+        assert not npm_log.exists()
+    process.communicate(timeout=60)
+    assert npm_log.read_text().startswith('run test:e2e ')
