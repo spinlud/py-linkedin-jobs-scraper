@@ -11,6 +11,7 @@ from .config import Config
 from .events import Events, EventSession
 from .exceptions import (
     CallbackException,
+    ChromeNotFoundError,
     InvalidCookieException,
     LocationResolutionError,
     PageStructureError,
@@ -377,6 +378,10 @@ class LinkedinScraper:
 
         try:
             yield
+        except ChromeNotFoundError:
+            # Every query would fail the same way, and its message says what to do: no log with a
+            # traceback, no ERROR event
+            raise
         except (
             CallbackException,
             InvalidCookieException,
@@ -501,6 +506,7 @@ class LinkedinScraper:
         :param options: QueryOptions | None
         :return: None
         :raises PageStructureError: when LinkedIn's page no longer has the structure it reads
+        :raises ChromeNotFoundError: when the Chrome to drive is not installed
         """
 
         # Validate input
@@ -545,6 +551,7 @@ class LinkedinScraper:
         :return: None
         :raises RuntimeError: when called inside a running event loop
         :raises PageStructureError: when LinkedIn's page no longer has the structure it reads
+        :raises ChromeNotFoundError: when the Chrome to drive is not installed
         """
 
         require_no_running_loop('run', 'run_async')
