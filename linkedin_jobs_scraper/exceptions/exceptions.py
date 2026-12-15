@@ -5,6 +5,13 @@ class CallbackException(Exception):
         super().__init__(*args)
 
 
+class ChromeNotFoundError(FileNotFoundError):
+    """Raised when Google Chrome is not installed at the default location or at the path given"""
+
+    def __init__(self, *args: object) -> None:
+        super().__init__(*args)
+
+
 class InvalidCookieException(Exception):
     """Raised when the session cookie is invalid"""
 

@@ -7,7 +7,7 @@ import os
 import sys
 
 from ..config import Config
-from ..exceptions import InvalidCookieException, ProxyAuthenticationError
+from ..exceptions import ChromeNotFoundError, InvalidCookieException, ProxyAuthenticationError
 from ..linkedin_scraper import LinkedinScraper
 from ..login import LOGIN_TIMEOUT, print_credentials, sign_in
 from ..utils.browser import parse_proxy
@@ -88,6 +88,9 @@ def _run_login(config: CliConfig) -> int:
 
     try:
         credentials = sign_in(profile, chrome_path=config.chrome_path, proxy=config.proxy)
+    except ChromeNotFoundError as error:
+        print(f'error: {error}', file=sys.stderr, flush=True)
+        return 1
     except BROWSER_ERRORS as error:
         # Chrome that is not installed, or that could not start. Patchright follows the first
         # line with a log and a banner; an error with no message is named by its repr
