@@ -10,7 +10,7 @@ from typing import Protocol
 
 import pytest
 
-from linkedin_jobs_scraper.exceptions import ProxyAuthenticationError
+from linkedin_jobs_scraper.exceptions import ChromeNotFoundError, ProxyAuthenticationError
 from linkedin_jobs_scraper.utils.browser import Error
 
 # The cli package re-exports the main() function under the submodule's name, so the module
@@ -73,3 +73,18 @@ def test_login_reports_a_proxy_refusing_its_credentials_without_the_password(
     assert 'error: The proxy refused its credentials (HTTP 407)\n' in captured.err
     assert 'Traceback' not in captured.err
     assert 'secret-pass' not in captured.out + captured.err
+
+
+def test_login_reports_missing_chrome_without_traceback(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    error = ChromeNotFoundError('Google Chrome was not found at /nope/chrome.')
+    monkeypatch.setattr(main_module, 'sign_in', _raise(error))
+
+    exit_code = main_module.main(['login', '--chrome-user-data-dir', PROFILE, '--no-color'])
+    captured = capsys.readouterr()
+
+    assert exit_code == 1
+    assert 'error: Google Chrome was not found at /nope/chrome.' in captured.err
+    assert 'Traceback' not in captured.err

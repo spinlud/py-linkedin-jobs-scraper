@@ -3,6 +3,13 @@
 Notable releases of `linkedin-jobs-scraper` are recorded here, in the format of
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Added
+
+- `ChromeNotFoundError` is raised when Google Chrome is not installed or the given `chrome_path`
+  does not exist; the CLI prints its message on one line and exits `1`.
+
 ## [10.0.3] - 2026-12-07
 
 ### Changed

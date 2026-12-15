@@ -54,6 +54,7 @@
 * [Filters](#filters)
 * [Company filter](#company-filter)
 * [Logging](#logging)
+* [Troubleshooting](#troubleshooting)
 * [License](#license)
 
 <!-- toc stop -->
@@ -751,6 +752,15 @@ logging.basicConfig(level = logging.DEBUG)
 # Change package logger level
 logging.getLogger('li:scraper').setLevel(logging.DEBUG)
 ```
+
+## Troubleshooting
+
+### Google Chrome was not found
+
+`ChromeNotFoundError` (a `FileNotFoundError`) is raised when Google Chrome is not installed at its
+default location, or when the path given with `chrome_path` (`--chrome-path`) does not exist.
+Install Google Chrome, or point `chrome_path` (`--chrome-path`) at the Chrome binary. The CLI
+prints `error: Google Chrome was not found ...` and exits with code `1`.
 
 ## License
 [MIT License](http://en.wikipedia.org/wiki/MIT_License)

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -87,12 +88,14 @@ def test_the_sandbox_is_off_only_for_root_on_linux(monkeypatch: pytest.MonkeyPat
     assert browser.can_sandbox() is True
 
 
-def test_chrome_path_replaces_the_installed_chrome() -> None:
+def test_chrome_path_replaces_the_installed_chrome(tmp_path: Path) -> None:
+    chrome = tmp_path / 'chrome'
+    chrome.write_text('')
     options = launch_options(
-        BrowserOptions.create(chrome_path='/opt/chrome/chrome'), True, USER_AGENT, sandbox=True
+        BrowserOptions.create(chrome_path=str(chrome)), True, USER_AGENT, sandbox=True
     )
 
-    assert options['executable_path'] == '/opt/chrome/chrome'
+    assert options['executable_path'] == str(chrome)
     assert 'channel' not in options
 
 

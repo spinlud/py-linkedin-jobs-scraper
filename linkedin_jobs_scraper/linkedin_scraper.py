@@ -11,6 +11,7 @@ from .config import Config
 from .events import Events, EventSession
 from .exceptions import (
     CallbackException,
+    ChromeNotFoundError,
     InvalidCookieException,
     LocationResolutionError,
     PageStructureError,
@@ -376,6 +377,8 @@ class LinkedinScraper:
 
         try:
             yield
+        except ChromeNotFoundError:
+            raise
         except (
             CallbackException,
             InvalidCookieException,

@@ -27,7 +27,7 @@ from patchright.async_api import (
     async_playwright,
 )
 
-from ..exceptions import ProxyAuthenticationError
+from ..exceptions import ChromeNotFoundError, ProxyAuthenticationError
 from .logger import debug, warn
 from .page_script import as_str, run_script
 
@@ -102,6 +102,21 @@ PROXY_AUTHENTICATION_REQUIRED = 407
 # Resolving the User-Agent costs a browser start, so it is done once per process, Chrome binary
 # and set of caller flags, '' standing for the installed Chrome
 _masked_user_agents: dict[tuple[str, tuple[str, ...]], str | None] = {}
+
+
+def _chrome_not_found_message(chrome_path: str | None) -> str:
+    location = f' at {chrome_path}' if chrome_path else ''
+    return (
+        f'Google Chrome was not found{location}. '
+        'Install Google Chrome, or pass `chrome_path` (`--chrome-path`)'
+    )
+
+
+def _is_missing_chrome_error(error: Error) -> bool:
+    message = error.message.lower()
+    return "executable doesn't exist" in message or (
+        'chromium distribution' in message and 'is not found' in message
+    )
 
 
 def parse_proxy(url: str) -> ProxySettings:
@@ -197,8 +212,12 @@ class BrowserOptions:
         if chrome_path is not None and not isinstance(chrome_path, str):
             raise ValueError('Input parameter chrome_path must be of type str')
 
+        path = str(Path(chrome_path).expanduser()) if chrome_path else None
+        if path is not None and not Path(path).exists():
+            raise ChromeNotFoundError(_chrome_not_found_message(path))
+
         return cls(
-            chrome_path=str(Path(chrome_path).expanduser()) if chrome_path else None,
+            chrome_path=path,
             chrome_args=_check_chrome_args(chrome_args or ()),
             proxy=parse_proxy(proxy) if proxy is not None else None,
         )
@@ -289,6 +308,8 @@ async def resolve_masked_user_agent(
             except Error as e:
                 debug('Failed to close the User-Agent probe', _first_line(e))
     except (Error, asyncio.TimeoutError) as e:
+        if isinstance(e, Error) and _is_missing_chrome_error(e):
+            raise ChromeNotFoundError(_chrome_not_found_message(chrome_path)) from e
         # Left unresolved on purpose, so a later launch tries again: a browser that cannot
         # start at all fails the run anyway, and caching one transient failure would drop the
         # masking for the whole process
@@ -431,9 +452,14 @@ async def open_browser(
 
         user_data_dir = str(profile_dir) if profile_dir is not None else ''
 
-        context = await playwright.chromium.launch_persistent_context(
-            user_data_dir, **launch_options(options, headless, user_agent, can_sandbox())
-        )
+        try:
+            context = await playwright.chromium.launch_persistent_context(
+                user_data_dir, **launch_options(options, headless, user_agent, can_sandbox())
+            )
+        except Error as e:
+            if _is_missing_chrome_error(e):
+                raise ChromeNotFoundError(_chrome_not_found_message(options.chrome_path)) from e
+            raise
 
         try:
             page = context.pages[0] if context.pages else await context.new_page()

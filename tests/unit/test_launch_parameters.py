@@ -3,6 +3,7 @@ browser they launch."""
 
 from __future__ import annotations
 
+import asyncio
 import importlib
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -15,9 +16,9 @@ from linkedin_jobs_scraper import login as login_module
 from linkedin_jobs_scraper.cli.args import parse_args
 from linkedin_jobs_scraper.cli.mapping import build_scraper_kwargs
 from linkedin_jobs_scraper.config import Config
-from linkedin_jobs_scraper.exceptions import ProxyAuthenticationError
+from linkedin_jobs_scraper.exceptions import ChromeNotFoundError, ProxyAuthenticationError
 from linkedin_jobs_scraper.query import Query
-from linkedin_jobs_scraper.utils import session_source
+from linkedin_jobs_scraper.utils import browser, session_source
 from linkedin_jobs_scraper.utils.browser import BrowserOptions
 
 from .test_cli_events import _feedback
@@ -62,12 +63,14 @@ class RecordedBrowsers:
 
 
 def test_the_scraper_launches_with_its_chrome_path_args_and_proxy(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
+    chrome = tmp_path / 'chrome'
+    chrome.write_text('')
     browsers = RecordedBrowsers(ProxyRefusingPage())
     monkeypatch.setattr(scraper_module, 'open_browser', browsers.open)
     scraper = LinkedinScraper(
-        chrome_path='/opt/chrome/chrome', chrome_args=['--window-size=1000,700'], proxy=PROXY
+        chrome_path=str(chrome), chrome_args=['--window-size=1000,700'], proxy=PROXY
     )
 
     with pytest.raises(ProxyAuthenticationError):
@@ -75,7 +78,7 @@ def test_the_scraper_launches_with_its_chrome_path_args_and_proxy(
 
     assert browsers.options == [
         BrowserOptions(
-            chrome_path='/opt/chrome/chrome',
+            chrome_path=str(chrome),
             chrome_args=('--window-size=1000,700',),
             proxy={'server': SERVER, 'username': 'user', 'password': 'secret-pass'},
         )
@@ -137,6 +140,8 @@ class RecordedLogin:
 def test_sign_in_launches_with_its_chrome_path_and_proxy(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
+    chrome = tmp_path / 'chrome'
+    chrome.write_text('')
     browsers = RecordedBrowsers()
     monkeypatch.setattr(login_module, 'open_browser', browsers.open)
 
@@ -146,9 +151,9 @@ def test_sign_in_launches_with_its_chrome_path_and_proxy(
     monkeypatch.setattr(login_module, 'wait_for_session', no_session)
     monkeypatch.setattr(login_module, 'SETTLE_DELAY', 0)
 
-    login_module.sign_in(tmp_path / 'profile', chrome_path='/opt/chrome/chrome', proxy=PROXY)
+    login_module.sign_in(tmp_path / 'profile', chrome_path=str(chrome), proxy=PROXY)
 
-    assert browsers.options == [BrowserOptions.create('/opt/chrome/chrome', proxy=PROXY)]
+    assert browsers.options == [BrowserOptions.create(str(chrome), proxy=PROXY)]
 
 
 def test_sign_in_refuses_a_bad_proxy_before_creating_the_profile(tmp_path: Path) -> None:
@@ -236,3 +241,41 @@ def test_an_interactive_login_signs_in_through_the_proxy_of_the_run(
         scraper.scrape_job('1')
 
     assert sessions == [(str(profile), BrowserOptions.create(proxy=PROXY))]
+
+
+def test_a_chrome_path_that_does_not_exist_raises_chrome_not_found(tmp_path: Path) -> None:
+    missing = tmp_path / 'missing-chrome'
+    with pytest.raises(ChromeNotFoundError) as raised:
+        LinkedinScraper(chrome_path=str(missing))
+    assert str(missing) in str(raised.value)
+    assert 'chrome_path' in str(raised.value)
+
+
+def test_a_missing_default_chrome_raises_chrome_not_found(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    message = "Chromium distribution 'chrome' is not found at /opt/google/chrome/chrome"
+
+    class FailingChromium:
+        async def launch(self, **_kwargs: object) -> None:
+            raise browser.Error(message)
+
+    class FailingPlaywright:
+        chromium = FailingChromium()
+
+    class PlaywrightManager:
+        async def __aenter__(self) -> FailingPlaywright:
+            return FailingPlaywright()
+
+        async def __aexit__(self, *_args: object) -> None:
+            return None
+
+    monkeypatch.setattr(browser, 'async_playwright', PlaywrightManager)
+    monkeypatch.setattr(browser, '_masked_user_agents', {})
+
+    async def open_headless() -> None:
+        async with browser.open_browser(headless=True):
+            pass
+
+    with pytest.raises(ChromeNotFoundError, match='Google Chrome was not found'):
+        asyncio.run(open_headless())
