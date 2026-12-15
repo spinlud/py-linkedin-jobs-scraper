@@ -763,8 +763,8 @@ scraper = LinkedinScraper(chrome_path="/usr/bin/google-chrome")
 ```
 
 In code the error is `linkedin_jobs_scraper.exceptions.ChromeNotFoundError`, a
-`FileNotFoundError`. A `chrome_path` that does not exist raises it as soon as the scraper or
-`sign_in` is created, before any browser starts.
+`FileNotFoundError`. A `chrome_path` that does not exist raises it as soon as the scraper is
+created or `sign_in` is called, before any browser starts.
 
 ## Logging
 Package logger can be retrieved using namespace `li:scraper`. Default level is `INFO`. 

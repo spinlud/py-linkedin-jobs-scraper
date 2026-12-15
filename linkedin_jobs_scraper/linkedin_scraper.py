@@ -470,6 +470,7 @@ class LinkedinScraper:
         :param url_or_id: a numeric id, a '/jobs/view/<id>' url or a '?currentJobId=<id>' url
         :param apply_link: bool
         :return: None
+        :raises ChromeNotFoundError: when the Chrome to drive is not installed
         """
 
         job_id = get_job_id(url_or_id)
@@ -492,6 +493,7 @@ class LinkedinScraper:
         :param apply_link: bool
         :return: None
         :raises RuntimeError: when called inside a running event loop
+        :raises ChromeNotFoundError: when the Chrome to drive is not installed
         """
 
         require_no_running_loop('scrape_job', 'scrape_job_async')
