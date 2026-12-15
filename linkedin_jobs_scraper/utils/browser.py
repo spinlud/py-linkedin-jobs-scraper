@@ -27,7 +27,7 @@ from patchright.async_api import (
     async_playwright,
 )
 
-from ..exceptions import ProxyAuthenticationError
+from ..exceptions import ChromeNotFoundError, ProxyAuthenticationError
 from .logger import debug, warn
 from .page_script import as_str, run_script
 
@@ -169,6 +169,20 @@ def _check_chrome_args(chrome_args: Sequence[str]) -> tuple[str, ...]:
     return tuple(chrome_args)
 
 
+def chrome_not_found(path: str | None) -> ChromeNotFoundError:
+    """
+    The error for a Chrome that is not there, saying how to point the package at one
+    :param path: str | None where Chrome was looked for, None when unknown
+    :return: ChromeNotFoundError
+    """
+
+    where = f' at {path}' if path else ''
+    return ChromeNotFoundError(
+        f'Google Chrome was not found{where}. '
+        'Install Google Chrome, or pass chrome_path (--chrome-path)'
+    )
+
+
 @dataclass(frozen=True)
 class BrowserOptions:
     """The Chrome a caller asked for: its binary, its extra flags and its proxy."""
@@ -192,13 +206,18 @@ class BrowserOptions:
         :param proxy: str | None a proxy URL, see parse_proxy
         :return: BrowserOptions
         :raises ValueError: for a parameter that cannot be used
+        :raises ChromeNotFoundError: for a chrome_path that does not exist
         """
 
         if chrome_path is not None and not isinstance(chrome_path, str):
             raise ValueError('Input parameter chrome_path must be of type str')
 
+        expanded = str(Path(chrome_path).expanduser()) if chrome_path else None
+        if expanded is not None and not Path(expanded).exists():
+            raise chrome_not_found(expanded)
+
         return cls(
-            chrome_path=str(Path(chrome_path).expanduser()) if chrome_path else None,
+            chrome_path=expanded,
             chrome_args=_check_chrome_args(chrome_args or ()),
             proxy=parse_proxy(proxy) if proxy is not None else None,
         )

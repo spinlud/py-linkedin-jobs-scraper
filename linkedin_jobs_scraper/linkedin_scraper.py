@@ -79,6 +79,7 @@ class LinkedinScraper:
             a display and somebody to type a password: it opens a visible browser and waits for it, so it is off
             by default and must stay off wherever nobody is watching, a CI job or a server.
         chrome_path (str): The Chrome binary to drive; ~ is expanded. None drives the installed Google Chrome.
+            A path that does not exist raises ChromeNotFoundError, and so does a run with no Chrome installed.
         chrome_args (list[str]): Chrome command line flags, passed after the package's own, which always stay:
             Chrome keeps the last value of a repeated flag, so one that repeats a default overrides it: a
             --disable-features replaces the package's whole list. Chrome runs sandboxed except as root on

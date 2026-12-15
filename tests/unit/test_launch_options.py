@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import os
 import sys
+from pathlib import Path
 
 import pytest
 
+from linkedin_jobs_scraper.exceptions import ChromeNotFoundError
 from linkedin_jobs_scraper.utils import browser
 from linkedin_jobs_scraper.utils.browser import (
     PATCHRIGHT_DISABLE_FEATURES,
@@ -87,13 +89,39 @@ def test_the_sandbox_is_off_only_for_root_on_linux(monkeypatch: pytest.MonkeyPat
     assert browser.can_sandbox() is True
 
 
-def test_chrome_path_replaces_the_installed_chrome() -> None:
+def test_chrome_path_replaces_the_installed_chrome(tmp_path: Path) -> None:
+    chrome = tmp_path / 'chrome'
+    chrome.touch()
     options = launch_options(
-        BrowserOptions.create(chrome_path='/opt/chrome/chrome'), True, USER_AGENT, sandbox=True
+        BrowserOptions.create(chrome_path=str(chrome)), True, USER_AGENT, sandbox=True
     )
 
-    assert options['executable_path'] == '/opt/chrome/chrome'
+    assert options['executable_path'] == str(chrome)
     assert 'channel' not in options
+
+
+def test_a_chrome_path_that_does_not_exist_is_refused_before_chrome_starts(
+    tmp_path: Path,
+) -> None:
+    missing = tmp_path / 'nope' / 'chrome'
+
+    with pytest.raises(ChromeNotFoundError) as raised:
+        BrowserOptions.create(chrome_path=str(missing))
+
+    assert str(raised.value) == (
+        f'Google Chrome was not found at {missing}. '
+        'Install Google Chrome, or pass chrome_path (--chrome-path)'
+    )
+    assert isinstance(raised.value, FileNotFoundError)
+
+
+def test_a_missing_chrome_path_is_reported_with_its_home_expanded(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv('HOME', str(tmp_path))
+
+    with pytest.raises(ChromeNotFoundError, match=f'at {tmp_path}/chrome\\.'):
+        BrowserOptions.create(chrome_path='~/chrome')
 
 
 def test_chrome_args_come_after_the_defaults_which_stay() -> None:
