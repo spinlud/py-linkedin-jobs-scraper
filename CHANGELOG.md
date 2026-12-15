@@ -3,6 +3,17 @@
 Notable releases of `linkedin-jobs-scraper` are recorded here, in the format of
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [10.1.0] - 2026-12-15
+
+### Added
+
+- `ChromeNotFoundError` (a `FileNotFoundError`, from `linkedin_jobs_scraper.exceptions`) when
+  Google Chrome is not installed or `chrome_path` does not exist, with a message saying to
+  install Chrome or pass `chrome_path` (`--chrome-path`) instead of Patchright's
+  `patchright install chrome` hint. A missing `chrome_path` is refused before any browser starts;
+  `run()` raises it without an `ERROR` event, and the CLI prints it as one `error:` line. The
+  README has a new Troubleshooting section for it.
+
 ## [10.0.3] - 2026-12-07
 
 ### Changed
