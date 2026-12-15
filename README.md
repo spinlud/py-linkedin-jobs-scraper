@@ -241,7 +241,7 @@ def on_end():
 scraper = LinkedinScraper(
     headless=True,  # Run Chrome without a window
     slow_mo=0.8,  # Minimum seconds slept between jobs, to avoid 'Too many requests 429' errors. Minimum 0.2, default 0.8
-    adaptive_slow_mo=True,  # Slow down automatically when Linkedin throttles the run, then ease back. See 'Rate limiting'
+    adaptive_slow_mo=True,  # Slow down automatically when Linkedin throttles the run, then ease back. See 'Adaptive rate limiting'
     page_load_timeout=40,  # Page load timeout (in seconds)
     chrome_user_data_dir=None,  # Chrome profile reused across runs; None means cookie env vars, else ~/.lijs/chrome-profile. See 'Authentication'
     interactive_login=False,  # Sign in by hand on the first run, when the profile holds no session. Requires a display
