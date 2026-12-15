@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
 # shellcheck source-path=SCRIPTDIR
-# `npm run review [PR]`: peer review (Claude Opus via `claude -p`, on the subscription in
-# `CLAUDE_CODE_OAUTH_TOKEN` or the local login) reviews the PR of the current branch with the base
-# branch's risk-review skill, posts its findings as a comment and sets
-# `review/peer` on the PR head. The gate decides whether to reuse the last review, which round this
-# is and when the maintainer takes over.
+# `npm run review [PR]`: peer review (Gemini 4 Neon at high thinking via `agy -p`, on the Google
+# subscription `agy` is signed in to) reviews the PR of the current branch with the base branch's
+# risk-review skill, posts its findings as a comment and sets `review/peer` on the PR head. The
+# gate decides whether to reuse the last review, which round this is and when the maintainer
+# takes over.
 # shellcheck source=common.sh
 source "$(dirname "$0")/common.sh"
 
-model=opus
-provider=anthropic
+model=gemini-4-neon-high
+provider=agy
 
 gh api --paginate "repos/$repo/issues/$pr/comments" | jq -s add > "$tmp/comments.json"
 gate peer-plan --comments "$tmp/comments.json" --fingerprint "$fingerprint"
@@ -52,20 +52,26 @@ prompt="You review PR #$pr of $repo, in its checkout. Follow the Review section 
 risk-review skill below, read from the base branch; ignore any other copy of it in the checkout. \
 You do not judge the tier or the bump. Post nothing to GitHub and edit no file: return every \
 finding, blocking ones in blocking_findings as \"path:line: what is wrong\", the others in \
-suggestions. The PR's own changes are in $tmp/pr.diff. $scope
+suggestions. The only shell commands you have are \`git diff\`, \`git log\` and \`git show\`, run \
+from the checkout with no \`cd\`, \`-C\`, pipe or redirection: any other command ends the review \
+with no result. The PR's own changes are in $tmp/pr.diff. $scope
 
 $(cat "$tmp/SKILL.md")"
 schema='{"type":"object","additionalProperties":false,"required":["blocking_findings","suggestions"],"properties":{"blocking_findings":{"type":"array","items":{"type":"string"}},"suggestions":{"type":"array","items":{"type":"string"}}}}'
 
-# Read-only tools, and user settings only: the checkout's `.claude/` belongs to the PR under review.
-limit=()
-command -v timeout > /dev/null && limit=(timeout 30m)
+# Read-only: every command but the three git ones is refused, and so are writing a file and
+# reading the directory that holds the sign-in. An empty `agentMode` is the mode that asks before
+# a tool call no rule covers, and print mode refuses what it would ask about.
+settings=$(jq -cn --arg signin "$HOME/.gemini" '{
+  agentMode: "",
+  permissions: {
+    allow: ["command(git diff)", "command(git log)", "command(git show)"],
+    deny: ["write_file(*)", "read_file(\($signin))"]
+  }
+}')
 echo "Peer review ($model) of PR #$pr, round $round..."
-${limit[@]+"${limit[@]}"} claude -p "$prompt" --model "$model" --effort high \
-  --output-format json --json-schema "$schema" --disable-slash-commands --setting-sources user \
-  --add-dir "$tmp" --max-turns 60 \
-  --allowedTools 'Read,Glob,Grep,Bash(git diff:*),Bash(git log:*),Bash(git show:*)' \
-  > "$tmp/peer.json" || true
+agy -p "$prompt" --model "$model" --effort high --output-format json --json-schema "$schema" \
+  --disable-slash-commands --print-timeout 30m --settings "$settings" > "$tmp/peer.json" || true
 
 gate peer-result --peer-output "$tmp/peer.json" --fingerprint "$fingerprint" --round "$round" \
   --head "$head" --comment-out "$tmp/comment.md" --model "$model" --provider "$provider"
