@@ -50,7 +50,7 @@
   * [Programmatic](#programmatic)
   * [Pinning a location by geoId](#pinning-a-location-by-geoid)
 * [Authentication](#authentication)
-* [Adaptive Rate limiting](#adaptive-rate-limiting)
+* [Adaptive rate limiting](#adaptive-rate-limiting)
 * [Filters](#filters)
 * [Company filter](#company-filter)
 * [Logging](#logging)
@@ -620,7 +620,7 @@ def on_not_found(data: EventNotFound):
 scraper.on(Events.NOT_FOUND, on_not_found)
 ```
 
-## Adaptive Rate limiting
+## Adaptive rate limiting
 
 Requests failing with the status code 429 mean you are sending too many requests and Linkedin is
 throttling them. `slow_mo` controls this: the seconds slept between jobs. Higher is safer, at
@@ -709,7 +709,7 @@ query = Query(
 )
 ```
 
-### Company Filter
+### Company filter
 
 It is also possible to filter by company using the public company jobs url on LinkedIn. To find this url you have to:
  1. Login to LinkedIn using an account of your choice.
