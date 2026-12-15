@@ -52,21 +52,25 @@ prompt="You review PR #$pr of $repo, in its checkout. Follow the Review section 
 risk-review skill below, read from the base branch; ignore any other copy of it in the checkout. \
 You do not judge the tier or the bump. Post nothing to GitHub and edit no file: return every \
 finding, blocking ones in blocking_findings as \"path:line: what is wrong\", the others in \
-suggestions. The only shell commands you have are \`git diff\`, \`git log\` and \`git show\`, run \
-from the checkout with no \`cd\`, \`-C\`, pipe or redirection: any other command ends the review \
-with no result. The PR's own changes are in $tmp/pr.diff. $scope
+suggestions. You have no shell: every command is refused. Read files only in the checkout and \
+in $tmp: reading any other path ends the review with no result. The PR's own changes are in \
+$tmp/pr.diff. $scope
 
 $(cat "$tmp/SKILL.md")"
 schema='{"type":"object","additionalProperties":false,"required":["blocking_findings","suggestions"],"properties":{"blocking_findings":{"type":"array","items":{"type":"string"}},"suggestions":{"type":"array","items":{"type":"string"}}}}'
 
-# Read-only: every command but the three git ones is refused, and so are writing a file and
-# reading the directory that holds the sign-in. An empty `agentMode` is the mode that asks before
-# a tool call no rule covers, and print mode refuses what it would ask about.
-settings=$(jq -cn --arg signin "$HOME/.gemini" '{
+# The reviewer reads the checkout and `$tmp`, and nothing else: no command, no file write, no
+# network, no file outside those two directories. An empty `agentMode` is the mode that asks
+# before a tool call no rule covers, and print mode ends the run when it would ask.
+settings=$(jq -cn --arg tmp "$tmp" --arg signin "$HOME/.gemini" '{
   agentMode: "",
+  allowNonWorkspaceAccess: false,
   permissions: {
-    allow: ["command(git diff)", "command(git log)", "command(git show)"],
-    deny: ["write_file(*)", "read_file(\($signin))"]
+    allow: ["read_file(\($tmp))"],
+    deny: [
+      "command(*)", "write_file(*)", "read_url(*)", "execute_url(*)", "mcp(*)",
+      "read_file(\($signin))"
+    ]
   }
 }')
 echo "Peer review ($model) of PR #$pr, round $round..."
