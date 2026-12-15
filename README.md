@@ -1,5 +1,5 @@
 # linkedin-jobs-scraper
-> Scrape public available jobs on Linkedin using headless browser.
+> Scrape public available jobs on LinkedIn using headless browser.
 
 * 🔑 **Session management**: long running session with auto recovery
 * 🐢 **Adaptive rate limiting**: auto adjust scraping speed to avoid rate limiting
@@ -50,7 +50,7 @@
   * [Programmatic](#programmatic)
   * [Pinning a location by geoId](#pinning-a-location-by-geoid)
 * [Authentication](#authentication)
-* [Adaptive Rate limiting](#adaptive-rate-limiting)
+* [Adaptive rate limiting](#adaptive-rate-limiting)
 * [Filters](#filters)
 * [Company filter](#company-filter)
 * [Troubleshooting](#troubleshooting)
@@ -243,7 +243,7 @@ def on_end():
 scraper = LinkedinScraper(
     headless=True,  # Run Chrome without a window
     slow_mo=0.8,  # Minimum seconds slept between jobs, to avoid 'Too many requests 429' errors. Minimum 0.2, default 0.8
-    adaptive_slow_mo=True,  # Slow down automatically when Linkedin throttles the run, then ease back. See 'Rate limiting'
+    adaptive_slow_mo=True,  # Slow down automatically when LinkedIn throttles the run, then ease back. See 'Adaptive rate limiting'
     page_load_timeout=40,  # Page load timeout (in seconds)
     chrome_user_data_dir=None,  # Chrome profile reused across runs; None means cookie env vars, else ~/.lijs/chrome-profile. See 'Authentication'
     interactive_login=False,  # Sign in by hand on the first run, when the profile holds no session. Requires a display
@@ -622,14 +622,14 @@ def on_not_found(data: EventNotFound):
 scraper.on(Events.NOT_FOUND, on_not_found)
 ```
 
-## Adaptive Rate limiting
+## Adaptive rate limiting
 
-Requests failing with the status code 429 mean you are sending too many requests and Linkedin is
+Requests failing with the status code 429 mean you are sending too many requests and LinkedIn is
 throttling them. `slow_mo` controls this: the seconds slept between jobs. Higher is safer, at
 least `0.2`, default `0.8`.
 
 `slow_mo` sets the fastest the run will ever go, not a fixed delay: with `adaptive_slow_mo` on
-(the default) the run starts at that speed and slows itself down whenever Linkedin pushes back.
+(the default) the run starts at that speed and slows itself down whenever LinkedIn pushes back.
 
 - **On every 429**, the delay between jobs doubles, up to `min(10, slow_mo * 10)` seconds.
 - **After 20 jobs in a row without a 429**, the delay shrinks back towards `slow_mo`, and never
@@ -711,7 +711,7 @@ query = Query(
 )
 ```
 
-### Company Filter
+### Company filter
 
 It is also possible to filter by company using the public company jobs url on LinkedIn. To find this url you have to:
  1. Login to LinkedIn using an account of your choice.
