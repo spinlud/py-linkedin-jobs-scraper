@@ -38,9 +38,9 @@ Live runs use the signed-in test profile (`LI_CHROME_USER_DATA_DIR=~/.lijs/chrom
 
 ## Ship contract
 
-`master` requires `ci`, `review`, `review/peer` and `e2e/live`, an up-to-date branch, and the maintainer's approval for code-owned files (`.github/CODEOWNERS`) or high-risk PRs. The `review` check runs in CI with `.claude/skills/risk-review/SKILL.md` and `risk_gate.py` read from `master` (Gemini 4 Neon at high thinking); a maintainer approval matching the PR's fingerprint overrides model findings and posts a green `review/peer` status.
+`master` requires `ci`, `review`, `review/peer` and `e2e/live`, an up-to-date branch, and the maintainer's approval for code-owned files (`.github/CODEOWNERS`) or high-risk PRs. The `review` check runs in CI with `.claude/skills/risk-review/SKILL.md` and `risk_gate.py` read from `master` (Claude Opus at high effort); a maintainer approval matching the PR's fingerprint overrides model findings and posts a green `review/peer` status.
 
-1. Open the PR ready for review, then run `npm run review`: peer review (Claude Opus at high effort, through `claude -p`) reviews it and sets `review/peer`.
+1. Open the PR ready for review, then run `npm run review`: peer review (Gemini 4 Neon at high thinking, through `agy -p`) reviews it and sets `review/peer`.
 2. Fix each blocking finding, from peer review or from the `review` check (follow it with `gh pr checks --watch`: its record comment is edited in place, not re-posted), or say in the PR why it does not apply, then run `npm run review` again. After 5 rounds the PR hands off to the maintainer.
 3. Run `npm run test:e2e:live` on every PR.
 4. Enable auto-merge (`gh pr merge --auto --merge`). Keep the branch up to date when `master` moves; the gate reuses reviews, live passes and approval while the PR's fingerprint is unchanged (including across version renumbering).

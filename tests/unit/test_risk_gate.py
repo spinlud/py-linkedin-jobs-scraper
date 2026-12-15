@@ -1002,6 +1002,30 @@ def test_decide_cli_records_audit_metadata_and_increments_round(
     )
 
 
+def test_decide_cli_records_claude_opus_when_no_model_is_named(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    comments = tmp_path / 'comments.json'
+    comments.write_text('[]')
+    master_py = tmp_path / 'master.toml'
+    pr_py = tmp_path / 'pr.toml'
+    master_py.write_text('[project]\nname = "linkedin-jobs-scraper"\nversion = "10.0.2"\n')
+    pr_py.write_text('[project]\nname = "linkedin-jobs-scraper"\nversion = "10.0.3"\n')
+    record_out = tmp_path / 'record.md'
+    monkeypatch.setenv('GITHUB_OUTPUT', str(tmp_path / 'out'))
+    monkeypatch.setenv(
+        'JUDGE',
+        json.dumps({'tier': 'low', 'bump': 'patch', 'reason': 'fix', 'blocking_findings': []}),
+    )
+    argv = ['decide', '--pull', str(FIXTURES / 'pr-205-pull.json'), '--comments', str(comments)]
+    argv += ['--fingerprint', 'fp-a', '--master-pyproject', str(master_py)]
+    argv += ['--pr-pyproject', str(pr_py), '--record-out', str(record_out), '--judge-ran']
+    assert main(argv) == 0
+    saved = parse_record([record_comment(record_out.read_text())])
+    assert saved is not None
+    assert (saved.model, saved.provider) == ('opus', 'anthropic')
+
+
 def test_decide_cli_updates_reasons_in_hidden_record_on_maintainer_override_reuse(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
