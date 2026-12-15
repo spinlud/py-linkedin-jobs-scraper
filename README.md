@@ -53,6 +53,8 @@
 * [Adaptive rate limiting](#adaptive-rate-limiting)
 * [Filters](#filters)
 * [Company filter](#company-filter)
+* [Troubleshooting](#troubleshooting)
+  * [Google Chrome was not found](#google-chrome-was-not-found)
 * [Logging](#logging)
 * [License](#license)
 
@@ -738,6 +740,32 @@ query = Query(
 )
 ```
   
+## Troubleshooting
+
+### Google Chrome was not found
+
+```
+error: Google Chrome was not found at /opt/google/chrome/chrome. Install Google Chrome, or pass chrome_path (--chrome-path)
+```
+
+The scraper drives the installed [Google Chrome](https://www.google.com/chrome/), not a browser
+downloaded by Patchright, so `patchright install chrome` is not needed. Either:
+
+- install Google Chrome in its default location, or
+- point to the Chrome binary to drive, with `--chrome-path` on the CLI or `chrome_path` in code:
+
+```shell
+lijs jobs "Software Engineer" --chrome-path "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+```
+
+```python
+scraper = LinkedinScraper(chrome_path="/usr/bin/google-chrome")
+```
+
+In code the error is `linkedin_jobs_scraper.exceptions.ChromeNotFoundError`, a
+`FileNotFoundError`. A `chrome_path` that does not exist raises it as soon as the scraper is
+created or `sign_in` is called, before any browser starts.
+
 ## Logging
 Package logger can be retrieved using namespace `li:scraper`. Default level is `INFO`. 
 It is possible to change logger level using environment variable `LOG_LEVEL` or in code:

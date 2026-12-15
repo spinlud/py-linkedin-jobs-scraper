@@ -147,6 +147,7 @@ async def sign_in_async(
     :return: dict the credentials the profile ends up holding, or None on timeout or a closed
         browser
     :raises ValueError: for a chrome_path or proxy that cannot be used
+    :raises ChromeNotFoundError: when the Chrome to drive is not installed, or not at chrome_path
     """
 
     return await _sign_in(
