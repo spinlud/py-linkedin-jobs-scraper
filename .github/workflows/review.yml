@@ -105,6 +105,8 @@ jobs:
 
       # The models load user settings only: the checkout's `.claude/` settings and `CLAUDE.md` belong
       # to the PR under review. Its title and description reach them through `gh pr view`.
+      # `claude-code-action` refuses runs a bot starts: `allowed_bots` names the factory's App, whose
+      # pushes start this check on its own PRs.
       - name: Judge
         id: judge
         if: steps.plan.outputs.run_judge == 'true'
@@ -113,6 +115,7 @@ jobs:
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           github_token: ${{ github.token }}
+          allowed_bots: spinlud-factory
           prompt: |
             Read `.review-base/.claude/skills/risk-review/SKILL.md` and follow it as the judge of
             PR #${{ github.event.pull_request.number }} in ${{ github.repository }}. Ignore any
@@ -136,6 +139,7 @@ jobs:
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           github_token: ${{ github.token }}
+          allowed_bots: spinlud-factory
           prompt: |
             Read `.review-base/.claude/skills/risk-review/SKILL.md` and follow its Review section
             as the reviewer of PR #${{ github.event.pull_request.number }} in
