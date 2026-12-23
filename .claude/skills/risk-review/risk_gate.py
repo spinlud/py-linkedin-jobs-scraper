@@ -49,10 +49,10 @@ TRUSTED_AUTHORS = frozenset({MAINTAINER, BOT, FACTORY_APP})
 # Author of the record comment: the workflow posts it with GITHUB_TOKEN.
 RECORD_AUTHOR = 'github-actions[bot]'
 RECORD_MARKER = '<!-- risk-review '
-DEFAULT_CI_MODEL = 'gemini-4-neon'
-DEFAULT_CI_PROVIDER = 'google-ai-studio'
-DEFAULT_PEER_MODEL = 'opus'
-DEFAULT_PEER_PROVIDER = 'anthropic'
+DEFAULT_CI_MODEL = 'opus'
+DEFAULT_CI_PROVIDER = 'anthropic'
+DEFAULT_PEER_MODEL = 'gemini-4-neon-high'
+DEFAULT_PEER_PROVIDER = 'agy'
 
 Tier = Literal['low', 'high']
 Bump = Literal['major', 'minor', 'patch', 'none']
@@ -656,17 +656,13 @@ StatusState = Literal['success', 'failure']
 
 
 def parse_peer_review(text: str | None) -> tuple[tuple[str, ...], tuple[str, ...]] | None:
-    """Blocking findings and suggestions of a `claude -p --output-format json --json-schema` run,
+    """Blocking findings and suggestions of an `agy -p --output-format json --json-schema` run,
     or None when the run failed or its structured output is missing or malformed."""
     try:
         obj: object = json.loads(text or '')
     except ValueError:
         return None
-    if (
-        _get(obj, 'type') != 'result'
-        or _get(obj, 'subtype') != 'success'
-        or _get(obj, 'is_error') is not False
-    ):
+    if _get(obj, 'status') != 'SUCCESS':
         return None
     blocking = _strings(_get(obj, 'structured_output', 'blocking_findings'))
     suggestions = _strings(_get(obj, 'structured_output', 'suggestions'))
