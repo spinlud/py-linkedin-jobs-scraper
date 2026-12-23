@@ -15,6 +15,7 @@ from pathlib import Path
 
 import pytest
 from risk_gate import (
+    FACTORY_APP,
     Bump,
     Facts,
     ManifestFiles,
@@ -1108,3 +1109,12 @@ def test_release_tag_only_when_the_version_is_above_every_tag(
     version: str, tags: list[str], expected: str | None
 ) -> None:
     assert release_tag(version, tags) == expected
+
+
+def test_every_model_step_of_the_review_workflow_runs_for_the_factory_app() -> None:
+    workflow = Path(__file__).resolve().parents[2] / '.github' / 'workflows' / 'review.yml'
+    steps = workflow.read_text().split('uses: anthropics/claude-code-action@')[1:]
+    assert len(steps) == 2
+    for step in steps:
+        inputs = step.split('prompt: |', 1)[0]
+        assert f'allowed_bots: {FACTORY_APP.removesuffix("[bot]")}\n' in inputs
