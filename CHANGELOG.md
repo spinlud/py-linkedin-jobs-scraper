@@ -3,6 +3,15 @@
 Notable releases of `linkedin-jobs-scraper` are recorded here, in the format of
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [10.1.1] - 2026-12-23
+
+### Fixed
+
+- `interactive_login` (`--interactive-login`) no longer opens a sign-in window for a signed-in
+  profile when LinkedIn answers the session check with HTTP 429, cannot be reached, or the browser
+  fails while checking. The run stops with a `RuntimeError` saying to try again later (the CLI
+  prints it as one `error:` line and exits `1`).
+
 ## [10.1.0] - 2026-12-23
 
 ### Added

@@ -344,6 +344,27 @@ def test_has_credentials_without_profile_dir_opens_no_browser(
     assert not default_profile.exists()
 
 
+def test_ensure_session_opens_no_window_when_the_profile_could_not_be_checked(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sign_ins: list[object] = []
+
+    async def unchecked(*_args: object) -> bool:
+        raise RuntimeError(login_module.CHECK_FAILED_MESSAGE)
+
+    async def record_sign_in(*args: object) -> bool:
+        sign_ins.append(args)
+        return True
+
+    monkeypatch.setattr(login_module, 'has_credentials', unchecked)
+    monkeypatch.setattr(login_module, '_sign_in', record_sign_in)
+
+    with pytest.raises(RuntimeError, match='Could not check whether the profile is signed in'):
+        asyncio.run(login_module.ensure_session(home / 'profile'))
+
+    assert sign_ins == []
+
+
 def test_create_profile_dir_creates_every_missing_parent_owner_only(tmp_path: Path) -> None:
     profile = tmp_path / 'a' / 'b' / 'profile'
 

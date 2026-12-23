@@ -31,10 +31,11 @@ from .utils.page_script import Deadline, run_script
 from .utils.session import (
     BROWSER_ID_COOKIE_NAME,
     REMEMBER_COOKIE_NAME,
-    get_cookie,
+    SESSION_COOKIE_NAME,
     get_session_cookie,
     is_sign_in_path,
     read_cookie,
+    wait_for_linkedin,
 )
 from .utils.session_source import (
     create_profile_dir,
@@ -56,6 +57,10 @@ POLL_INTERVAL = 1
 
 # How long LinkedIn gets to set the cookies of a profile that is already signed in
 SETTLE_DELAY = 3
+
+CHECK_FAILED_MESSAGE = (
+    'Could not check whether the profile is signed in: LinkedIn did not load. Try again later'
+)
 
 # Seconds a navigation may take to get a response
 NAVIGATION_TIMEOUT = 60
@@ -228,11 +233,14 @@ async def has_credentials(
     Either it holds a session, or it holds the remember me cookie LinkedIn issues a new
     session for. Costs one short lived headless browser, which is a better price than
     opening a window somebody then has to close. A profile directory that does not exist
-    holds nothing, and is answered without a browser, which would create it.
+    holds nothing, and is answered without a browser, which would create it. A profile is
+    judged signed out only once LinkedIn has loaded without either cookie: a page that never
+    gets there says nothing about the profile, and raises rather than reads as signed out.
 
     :param chrome_user_data_dir: str | Path | None the profile, the default one when None
     :param options: BrowserOptions | None the Chrome binary, extra flags and proxy
     :return: bool
+    :raises RuntimeError: when LinkedIn did not load or the browser could not be asked
     """
 
     profile = resolve_login_profile(chrome_user_data_dir)
@@ -248,12 +256,16 @@ async def has_credentials(
     ) as page:
         try:
             await navigate(page, HOME_URL)
-            await asyncio.sleep(SETTLE_DELAY)
+            # A throttled or unreachable home page shows Chrome's error page, which is sent
+            # no cookie whatever the profile holds
+            if not await wait_for_linkedin(page):
+                raise RuntimeError(CHECK_FAILED_MESSAGE)
             return bool(
-                await get_session_cookie(page) or await get_cookie(page, REMEMBER_COOKIE_NAME)
+                await read_cookie(page, SESSION_COOKIE_NAME)
+                or await read_cookie(page, REMEMBER_COOKIE_NAME)
             )
-        except BROWSER_ERRORS:
-            return False
+        except BROWSER_ERRORS as e:
+            raise RuntimeError(CHECK_FAILED_MESSAGE) from e
 
 
 async def ensure_session(
@@ -265,6 +277,7 @@ async def ensure_session(
     :param chrome_user_data_dir: str | Path | None the profile, the default one when None
     :param options: BrowserOptions | None the Chrome binary, extra flags and proxy
     :return: bool
+    :raises RuntimeError: when the profile could not be checked, before any window opens
     """
 
     profile = resolve_login_profile(chrome_user_data_dir)
