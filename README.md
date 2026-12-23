@@ -511,7 +511,9 @@ scraper = LinkedinScraper(interactive_login=True)
 ```
 
 `interactive_login` requires a Chrome profile, explicit or default, and waits up to 10 minutes for a
-human, so leave it off (the default) anywhere nobody is watching, such as CI or a server. Chrome
+human, so leave it off (the default) anywhere nobody is watching, such as CI or a server. It opens
+the window only once LinkedIn has loaded without a session: when LinkedIn throttles the check or
+cannot be reached, the run stops with a `RuntimeError` saying to try again later. Chrome
 locks a profile directory, so two runs cannot use the same profile at the same time: a scraper
 runs one search at a time, and two threads running scrapers on one profile fail on that lock.
 
