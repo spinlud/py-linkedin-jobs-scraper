@@ -718,6 +718,7 @@ def _live_run(tmp_path: Path, extra_env: dict[str, str]) -> tuple[subprocess.Pop
     npm_stub.chmod(0o755)
 
     env = _git_env()
+    env.pop('LI_E2E_LOCK_FILE', None)
     env['PATH'] = f'{fake_bin}:{env.get("PATH", "")}'
     env['LI_CHROME_USER_DATA_DIR'] = str(tmp_path / 'chrome-profile')
     env.update(extra_env)
