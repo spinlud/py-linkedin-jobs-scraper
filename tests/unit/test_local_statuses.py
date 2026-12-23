@@ -585,6 +585,7 @@ def test_e2e_wrapper_requires_live_run_when_renaming_non_allowlisted_file_into_a
     npm_stub.chmod(0o755)
 
     env = _git_env()
+    env.pop('LI_E2E_LOCK_FILE', None)
     env['PATH'] = f'{fake_bin}:{env.get("PATH", "")}'
     env['LI_CHROME_USER_DATA_DIR'] = str(tmp_path / 'chrome-profile')
 
@@ -718,6 +719,7 @@ def _live_run(tmp_path: Path, extra_env: dict[str, str]) -> tuple[subprocess.Pop
     npm_stub.chmod(0o755)
 
     env = _git_env()
+    env.pop('LI_E2E_LOCK_FILE', None)
     env['PATH'] = f'{fake_bin}:{env.get("PATH", "")}'
     env['LI_CHROME_USER_DATA_DIR'] = str(tmp_path / 'chrome-profile')
     env.update(extra_env)
@@ -750,7 +752,11 @@ def _dead_pid() -> int:
 E2E_LOCK = 'e2e.lock'
 
 
-def test_without_the_e2e_lock_a_leftover_profile_lock_stops_the_run(tmp_path: Path) -> None:
+def test_without_the_e2e_lock_a_leftover_profile_lock_stops_the_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A lock file inherited from the caller's environment must not reach the unlocked run.
+    monkeypatch.setenv('LI_E2E_LOCK_FILE', str(tmp_path / 'inherited.lock'))
     profile = _locked_profile(tmp_path, f'{socket.gethostname()}-{_dead_pid()}')
     process, npm_log = _live_run(tmp_path, {})
     _, stderr = process.communicate(timeout=60)
