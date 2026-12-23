@@ -15,7 +15,7 @@ from linkedin_jobs_scraper import login as login_module
 from linkedin_jobs_scraper.cli.args import parse_args
 from linkedin_jobs_scraper.cli.mapping import build_scraper_kwargs
 from linkedin_jobs_scraper.config import Config
-from linkedin_jobs_scraper.exceptions import ProxyAuthenticationError
+from linkedin_jobs_scraper.exceptions import ChromeNotFoundError, ProxyAuthenticationError
 from linkedin_jobs_scraper.query import Query
 from linkedin_jobs_scraper.utils import session_source
 from linkedin_jobs_scraper.utils.browser import BrowserOptions
@@ -62,12 +62,14 @@ class RecordedBrowsers:
 
 
 def test_the_scraper_launches_with_its_chrome_path_args_and_proxy(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
+    chrome = tmp_path / 'chrome'
+    chrome.touch()
     browsers = RecordedBrowsers(ProxyRefusingPage())
     monkeypatch.setattr(scraper_module, 'open_browser', browsers.open)
     scraper = LinkedinScraper(
-        chrome_path='/opt/chrome/chrome', chrome_args=['--window-size=1000,700'], proxy=PROXY
+        chrome_path=str(chrome), chrome_args=['--window-size=1000,700'], proxy=PROXY
     )
 
     with pytest.raises(ProxyAuthenticationError):
@@ -75,7 +77,7 @@ def test_the_scraper_launches_with_its_chrome_path_args_and_proxy(
 
     assert browsers.options == [
         BrowserOptions(
-            chrome_path='/opt/chrome/chrome',
+            chrome_path=str(chrome),
             chrome_args=('--window-size=1000,700',),
             proxy={'server': SERVER, 'username': 'user', 'password': 'secret-pass'},
         )
@@ -146,9 +148,12 @@ def test_sign_in_launches_with_its_chrome_path_and_proxy(
     monkeypatch.setattr(login_module, 'wait_for_session', no_session)
     monkeypatch.setattr(login_module, 'SETTLE_DELAY', 0)
 
-    login_module.sign_in(tmp_path / 'profile', chrome_path='/opt/chrome/chrome', proxy=PROXY)
+    chrome = tmp_path / 'chrome'
+    chrome.touch()
 
-    assert browsers.options == [BrowserOptions.create('/opt/chrome/chrome', proxy=PROXY)]
+    login_module.sign_in(tmp_path / 'profile', chrome_path=str(chrome), proxy=PROXY)
+
+    assert browsers.options == [BrowserOptions.create(str(chrome), proxy=PROXY)]
 
 
 def test_sign_in_refuses_a_bad_proxy_before_creating_the_profile(tmp_path: Path) -> None:
@@ -156,6 +161,33 @@ def test_sign_in_refuses_a_bad_proxy_before_creating_the_profile(tmp_path: Path)
         login_module.sign_in(tmp_path / 'profile', proxy='socks5://user:pass@host:1080')
 
     assert not (tmp_path / 'profile').exists()
+
+
+def test_the_scraper_refuses_a_chrome_path_that_does_not_exist(tmp_path: Path) -> None:
+    with pytest.raises(ChromeNotFoundError, match='--chrome-path'):
+        LinkedinScraper(chrome_path=str(tmp_path / 'chrome'))
+
+
+def test_sign_in_refuses_a_missing_chrome_path_before_creating_the_profile(
+    tmp_path: Path,
+) -> None:
+    with pytest.raises(ChromeNotFoundError):
+        login_module.sign_in(tmp_path / 'profile', chrome_path=str(tmp_path / 'chrome'))
+
+    assert not (tmp_path / 'profile').exists()
+
+
+def test_cli_reports_a_missing_chrome_path_without_a_traceback(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    missing = tmp_path / 'chrome'
+
+    exit_code = main_module.main(['job', '1', '--chrome-path', str(missing), '--no-color'])
+    captured = capsys.readouterr()
+
+    assert exit_code == 1
+    assert f'Google Chrome was not found at {missing}' in captured.err
+    assert 'Traceback' not in captured.out + captured.err
 
 
 def test_cli_passes_chrome_path_and_proxy_to_the_scraper() -> None:
