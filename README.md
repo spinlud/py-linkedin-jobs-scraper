@@ -197,7 +197,7 @@ accepted on every subcommand, before or after it.
 | Code | Meaning |
 | --- | --- |
 | `0` | Success |
-| `1` | Error: a scrape error (an `ERROR` event, even when other jobs were written), `PageStructureError`, or a `job` that could not be loaded, as when throttled, without being found or ruled out |
+| `1` | Error: a scrape error (an `ERROR` event, even when other jobs were written), `PageStructureError`, Google Chrome [not found](#google-chrome-was-not-found), or a `job` that could not be loaded, as when throttled, without being found or ruled out |
 | `2` | Invalid session: the Chrome profile is missing or empty, no usable session in the profile or from the cookies, or LinkedIn refused it |
 | `3` | Job not found (`job`) |
 | `130` | `login` interrupted with Ctrl-C |
@@ -362,7 +362,8 @@ search and pagination. It accepts a bare numeric id or a full `/jobs/view/<id>` 
 `Events.DATA` event on success, and `Events.ERROR` (without raising) on failure. A dead or expired
 id, one that points to a job that no longer exists, emits `Events.NOT_FOUND` (carrying an
 `EventNotFound` with the `job_id`) rather than `Events.ERROR`, since a missing job is not a scraping
-error.
+error. When Google Chrome is not installed, `scrape_job` raises instead: see
+[Google Chrome was not found](#google-chrome-was-not-found).
 
 ```python
 from linkedin_jobs_scraper import LinkedinScraper
@@ -764,7 +765,8 @@ scraper = LinkedinScraper(chrome_path="/usr/bin/google-chrome")
 
 In code the error is `linkedin_jobs_scraper.exceptions.ChromeNotFoundError`, a
 `FileNotFoundError`. A `chrome_path` that does not exist raises it as soon as the scraper is
-created or `sign_in` is called, before any browser starts.
+created or `sign_in` is called, before any browser starts. When Google Chrome is not installed,
+`run`, `scrape_job` and `sign_in` raise it, and no `Events.ERROR` is emitted.
 
 ## Logging
 Package logger can be retrieved using namespace `li:scraper`. Default level is `INFO`. 
