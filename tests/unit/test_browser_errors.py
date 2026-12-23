@@ -298,20 +298,34 @@ def test_a_bug_at_any_browser_call_of_the_check_for_credentials_reaches_the_call
 
 
 @pytest.mark.parametrize('failure', BROWSER_FAILURES)
-def test_a_failed_browser_probe_of_a_login_is_tolerated(
+def test_a_failed_browser_probe_of_a_sign_in_raises_only_at_goto(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, failure: Failure
 ) -> None:
     def sign_in() -> str:
         return str(login.sign_in(tmp_path / 'profile'))
 
-    def has_credentials() -> str:
-        return str(asyncio.run(login.has_credentials(tmp_path)))
-
     login_outcomes = _outcomes(monkeypatch, SignInPageBrowser, failure, sign_in)
-    check_outcomes = _outcomes(monkeypatch, SignedInBrowser, failure, has_credentials)
 
     assert {call for call, outcome in login_outcomes if outcome == 'raised'} == {'goto'}
-    assert {call for call, outcome in check_outcomes if outcome == 'raised'} == set()
+
+
+@pytest.mark.parametrize('failure', BROWSER_FAILURES)
+def test_a_failed_browser_probe_of_the_check_for_credentials_never_reads_as_signed_out(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, failure: Failure
+) -> None:
+    def has_credentials() -> str:
+        try:
+            return str(asyncio.run(login.has_credentials(tmp_path)))
+        except RuntimeError as e:
+            return 'unchecked' if str(e) == login.CHECK_FAILED_MESSAGE else repr(e)
+
+    check_outcomes = _outcomes(monkeypatch, SignedInBrowser, failure, has_credentials)
+
+    assert {outcome for _call, outcome in check_outcomes} <= {'True', 'unchecked'}
+    assert {call for call, outcome in check_outcomes if outcome == 'unchecked'} >= {
+        'goto',
+        'cookies',
+    }
 
 
 def test_a_page_state_of_an_unknown_shape_is_described_not_raised() -> None:
