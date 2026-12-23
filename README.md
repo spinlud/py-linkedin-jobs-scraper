@@ -1,5 +1,5 @@
 # linkedin-jobs-scraper
-> Scrape public available jobs on Linkedin using headless browser.
+> Scrape public available jobs on LinkedIn using headless browser.
 
 * 🔑 **Session management**: long running session with auto recovery
 * 🐢 **Adaptive rate limiting**: auto adjust scraping speed to avoid rate limiting
@@ -53,6 +53,8 @@
 * [Adaptive rate limiting](#adaptive-rate-limiting)
 * [Filters](#filters)
 * [Company filter](#company-filter)
+* [Troubleshooting](#troubleshooting)
+  * [Google Chrome was not found](#google-chrome-was-not-found)
 * [Logging](#logging)
 * [License](#license)
 
@@ -195,7 +197,7 @@ accepted on every subcommand, before or after it.
 | Code | Meaning |
 | --- | --- |
 | `0` | Success |
-| `1` | Error: a scrape error (an `ERROR` event, even when other jobs were written), `PageStructureError`, or a `job` that could not be loaded, as when throttled, without being found or ruled out |
+| `1` | Error: a scrape error (an `ERROR` event, even when other jobs were written), `PageStructureError`, Google Chrome [not found](#google-chrome-was-not-found), or a `job` that could not be loaded, as when throttled, without being found or ruled out |
 | `2` | Invalid session: the Chrome profile is missing or empty, no usable session in the profile or from the cookies, or LinkedIn refused it |
 | `3` | Job not found (`job`) |
 | `130` | `login` interrupted with Ctrl-C |
@@ -241,7 +243,7 @@ def on_end():
 scraper = LinkedinScraper(
     headless=True,  # Run Chrome without a window
     slow_mo=0.8,  # Minimum seconds slept between jobs, to avoid 'Too many requests 429' errors. Minimum 0.2, default 0.8
-    adaptive_slow_mo=True,  # Slow down automatically when Linkedin throttles the run, then ease back. See 'Adaptive rate limiting'
+    adaptive_slow_mo=True,  # Slow down automatically when LinkedIn throttles the run, then ease back. See 'Adaptive rate limiting'
     page_load_timeout=40,  # Page load timeout (in seconds)
     chrome_user_data_dir=None,  # Chrome profile reused across runs; None means cookie env vars, else ~/.lijs/chrome-profile. See 'Authentication'
     interactive_login=False,  # Sign in by hand on the first run, when the profile holds no session. Requires a display
@@ -360,7 +362,8 @@ search and pagination. It accepts a bare numeric id or a full `/jobs/view/<id>` 
 `Events.DATA` event on success, and `Events.ERROR` (without raising) on failure. A dead or expired
 id, one that points to a job that no longer exists, emits `Events.NOT_FOUND` (carrying an
 `EventNotFound` with the `job_id`) rather than `Events.ERROR`, since a missing job is not a scraping
-error.
+error. When Google Chrome is not installed, `scrape_job` raises instead: see
+[Google Chrome was not found](#google-chrome-was-not-found).
 
 ```python
 from linkedin_jobs_scraper import LinkedinScraper
@@ -508,7 +511,9 @@ scraper = LinkedinScraper(interactive_login=True)
 ```
 
 `interactive_login` requires a Chrome profile, explicit or default, and waits up to 10 minutes for a
-human, so leave it off (the default) anywhere nobody is watching, such as CI or a server. Chrome
+human, so leave it off (the default) anywhere nobody is watching, such as CI or a server. It opens
+the window only once LinkedIn has loaded without a session: when LinkedIn throttles the check or
+cannot be reached, the run stops with a `RuntimeError` saying to try again later. Chrome
 locks a profile directory, so two runs cannot use the same profile at the same time: a scraper
 runs one search at a time, and two threads running scrapers on one profile fail on that lock.
 
@@ -622,12 +627,12 @@ scraper.on(Events.NOT_FOUND, on_not_found)
 
 ## Adaptive rate limiting
 
-Requests failing with the status code 429 mean you are sending too many requests and Linkedin is
+Requests failing with the status code 429 mean you are sending too many requests and LinkedIn is
 throttling them. `slow_mo` controls this: the seconds slept between jobs. Higher is safer, at
 least `0.2`, default `0.8`.
 
 `slow_mo` sets the fastest the run will ever go, not a fixed delay: with `adaptive_slow_mo` on
-(the default) the run starts at that speed and slows itself down whenever Linkedin pushes back.
+(the default) the run starts at that speed and slows itself down whenever LinkedIn pushes back.
 
 - **On every 429**, the delay between jobs doubles, up to `min(10, slow_mo * 10)` seconds.
 - **After 20 jobs in a row without a 429**, the delay shrinks back towards `slow_mo`, and never
@@ -738,6 +743,33 @@ query = Query(
 )
 ```
   
+## Troubleshooting
+
+### Google Chrome was not found
+
+```
+error: Google Chrome was not found at /opt/google/chrome/chrome. Install Google Chrome, or pass chrome_path (--chrome-path)
+```
+
+The scraper drives the installed [Google Chrome](https://www.google.com/chrome/), not a browser
+downloaded by Patchright, so `patchright install chrome` is not needed. Either:
+
+- install Google Chrome in its default location, or
+- point to the Chrome binary to drive, with `--chrome-path` on the CLI or `chrome_path` in code:
+
+```shell
+lijs jobs "Software Engineer" --chrome-path "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+```
+
+```python
+scraper = LinkedinScraper(chrome_path="/usr/bin/google-chrome")
+```
+
+In code the error is `linkedin_jobs_scraper.exceptions.ChromeNotFoundError`, a
+`FileNotFoundError`. A `chrome_path` that does not exist raises it as soon as the scraper is
+created or `sign_in` is called, before any browser starts. When Google Chrome is not installed,
+`run`, `scrape_job` and `sign_in` raise it, and no `Events.ERROR` is emitted.
+
 ## Logging
 Package logger can be retrieved using namespace `li:scraper`. Default level is `INFO`. 
 It is possible to change logger level using environment variable `LOG_LEVEL` or in code:

@@ -11,6 +11,7 @@ from .config import Config
 from .events import Events, EventSession
 from .exceptions import (
     CallbackException,
+    ChromeNotFoundError,
     InvalidCookieException,
     LocationResolutionError,
     PageStructureError,
@@ -79,6 +80,7 @@ class LinkedinScraper:
             a display and somebody to type a password: it opens a visible browser and waits for it, so it is off
             by default and must stay off wherever nobody is watching, a CI job or a server.
         chrome_path (str): The Chrome binary to drive; ~ is expanded. None drives the installed Google Chrome.
+            A path that does not exist raises ChromeNotFoundError, and so does a run with no Chrome installed.
         chrome_args (list[str]): Chrome command line flags, passed after the package's own, which always stay:
             Chrome keeps the last value of a repeated flag, so one that repeats a default overrides it: a
             --disable-features replaces the package's whole list. Chrome runs sandboxed except as root on
@@ -376,6 +378,10 @@ class LinkedinScraper:
 
         try:
             yield
+        except ChromeNotFoundError:
+            # Every query would fail the same way, and its message says what to do: no log with a
+            # traceback, no ERROR event
+            raise
         except (
             CallbackException,
             InvalidCookieException,
@@ -464,6 +470,7 @@ class LinkedinScraper:
         :param url_or_id: a numeric id, a '/jobs/view/<id>' url or a '?currentJobId=<id>' url
         :param apply_link: bool
         :return: None
+        :raises ChromeNotFoundError: when the Chrome to drive is not installed
         """
 
         job_id = get_job_id(url_or_id)
@@ -486,6 +493,7 @@ class LinkedinScraper:
         :param apply_link: bool
         :return: None
         :raises RuntimeError: when called inside a running event loop
+        :raises ChromeNotFoundError: when the Chrome to drive is not installed
         """
 
         require_no_running_loop('scrape_job', 'scrape_job_async')
@@ -500,6 +508,7 @@ class LinkedinScraper:
         :param options: QueryOptions | None
         :return: None
         :raises PageStructureError: when LinkedIn's page no longer has the structure it reads
+        :raises ChromeNotFoundError: when the Chrome to drive is not installed
         """
 
         # Validate input
@@ -544,6 +553,7 @@ class LinkedinScraper:
         :return: None
         :raises RuntimeError: when called inside a running event loop
         :raises PageStructureError: when LinkedIn's page no longer has the structure it reads
+        :raises ChromeNotFoundError: when the Chrome to drive is not installed
         """
 
         require_no_running_loop('run', 'run_async')

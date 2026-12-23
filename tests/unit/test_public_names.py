@@ -12,6 +12,7 @@ PUBLIC_NAMES = {
     },
     'linkedin_jobs_scraper.exceptions': {
         'CallbackException',
+        'ChromeNotFoundError',
         'InvalidCookieException',
         'LocationResolutionError',
         'PageStructureError',

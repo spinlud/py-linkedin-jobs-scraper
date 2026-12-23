@@ -15,6 +15,7 @@ from pathlib import Path
 
 import pytest
 from risk_gate import (
+    FACTORY_APP,
     Bump,
     Facts,
     ManifestFiles,
@@ -1002,6 +1003,30 @@ def test_decide_cli_records_audit_metadata_and_increments_round(
     )
 
 
+def test_decide_cli_records_claude_opus_when_no_model_is_named(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    comments = tmp_path / 'comments.json'
+    comments.write_text('[]')
+    master_py = tmp_path / 'master.toml'
+    pr_py = tmp_path / 'pr.toml'
+    master_py.write_text('[project]\nname = "linkedin-jobs-scraper"\nversion = "10.0.2"\n')
+    pr_py.write_text('[project]\nname = "linkedin-jobs-scraper"\nversion = "10.0.3"\n')
+    record_out = tmp_path / 'record.md'
+    monkeypatch.setenv('GITHUB_OUTPUT', str(tmp_path / 'out'))
+    monkeypatch.setenv(
+        'JUDGE',
+        json.dumps({'tier': 'low', 'bump': 'patch', 'reason': 'fix', 'blocking_findings': []}),
+    )
+    argv = ['decide', '--pull', str(FIXTURES / 'pr-205-pull.json'), '--comments', str(comments)]
+    argv += ['--fingerprint', 'fp-a', '--master-pyproject', str(master_py)]
+    argv += ['--pr-pyproject', str(pr_py), '--record-out', str(record_out), '--judge-ran']
+    assert main(argv) == 0
+    saved = parse_record([record_comment(record_out.read_text())])
+    assert saved is not None
+    assert (saved.model, saved.provider) == ('opus', 'anthropic')
+
+
 def test_decide_cli_updates_reasons_in_hidden_record_on_maintainer_override_reuse(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1084,3 +1109,12 @@ def test_release_tag_only_when_the_version_is_above_every_tag(
     version: str, tags: list[str], expected: str | None
 ) -> None:
     assert release_tag(version, tags) == expected
+
+
+def test_every_model_step_of_the_review_workflow_runs_for_the_factory_app() -> None:
+    workflow = Path(__file__).resolve().parents[2] / '.github' / 'workflows' / 'review.yml'
+    steps = workflow.read_text().split('uses: anthropics/claude-code-action@')[1:]
+    assert len(steps) == 2
+    for step in steps:
+        inputs = step.split('prompt: |', 1)[0]
+        assert f'allowed_bots: {FACTORY_APP.removesuffix("[bot]")}\n' in inputs

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 import sys
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
@@ -27,7 +28,7 @@ from patchright.async_api import (
     async_playwright,
 )
 
-from ..exceptions import ProxyAuthenticationError
+from ..exceptions import ChromeNotFoundError, ProxyAuthenticationError
 from .logger import debug, warn
 from .page_script import as_str, run_script
 
@@ -53,6 +54,15 @@ BROWSER_USER_AGENT_TOKEN = 'Chrome/'
 
 WINDOW_WIDTH = 1472
 WINDOW_HEIGHT = 828
+
+# What Patchright's driver says when the Chrome to launch is not there: the installed Google
+# Chrome (channel 'chrome'), or an executable_path that is gone
+MISSING_CHANNEL = re.compile(
+    r"Chromium distribution 'chrome' is not found(?: at (.+))?$", re.MULTILINE
+)
+MISSING_EXECUTABLE = re.compile(
+    r"Failed to launch \S+ because executable doesn't exist at (.+)$", re.MULTILINE
+)
 
 # Headless Chrome reports an 800x600 screen whatever the window size; this is the one it reports
 # instead
@@ -169,6 +179,35 @@ def _check_chrome_args(chrome_args: Sequence[str]) -> tuple[str, ...]:
     return tuple(chrome_args)
 
 
+def chrome_not_found(path: str | None) -> ChromeNotFoundError:
+    """
+    The error for a Chrome that is not there, saying how to point the package at one
+    :param path: str | None where Chrome was looked for, None when unknown
+    :return: ChromeNotFoundError
+    """
+
+    where = f' at {path}' if path else ''
+    return ChromeNotFoundError(
+        f'Google Chrome was not found{where}. '
+        'Install Google Chrome, or pass chrome_path (--chrome-path)'
+    )
+
+
+def _missing_chrome(e: Error) -> ChromeNotFoundError | None:
+    """
+    The package's own error for a launch that failed because Chrome is not there
+    :param e: Error what Patchright raised
+    :return: ChromeNotFoundError, or None for any other failure
+    """
+
+    for pattern in (MISSING_CHANNEL, MISSING_EXECUTABLE):
+        found = pattern.search(e.message or '')
+        if found:
+            return chrome_not_found(found.group(1))
+
+    return None
+
+
 @dataclass(frozen=True)
 class BrowserOptions:
     """The Chrome a caller asked for: its binary, its extra flags and its proxy."""
@@ -192,13 +231,18 @@ class BrowserOptions:
         :param proxy: str | None a proxy URL, see parse_proxy
         :return: BrowserOptions
         :raises ValueError: for a parameter that cannot be used
+        :raises ChromeNotFoundError: for a chrome_path that does not exist
         """
 
         if chrome_path is not None and not isinstance(chrome_path, str):
             raise ValueError('Input parameter chrome_path must be of type str')
 
+        expanded = str(Path(chrome_path).expanduser()) if chrome_path else None
+        if expanded is not None and not Path(expanded).exists():
+            raise chrome_not_found(expanded)
+
         return cls(
-            chrome_path=str(Path(chrome_path).expanduser()) if chrome_path else None,
+            chrome_path=expanded,
             chrome_args=_check_chrome_args(chrome_args or ()),
             proxy=parse_proxy(proxy) if proxy is not None else None,
         )
@@ -263,6 +307,7 @@ async def resolve_masked_user_agent(
     :param chrome_path: str | None the Chrome binary, None for the installed Chrome
     :param chrome_args: Sequence[str] the caller's flags, which a Chrome may need to start at all
     :return: str the masked User-Agent, or None if there is nothing to mask
+    :raises ChromeNotFoundError: when the Chrome to probe is not there
     """
 
     key = (chrome_path or '', tuple(chrome_args))
@@ -289,6 +334,9 @@ async def resolve_masked_user_agent(
             except Error as e:
                 debug('Failed to close the User-Agent probe', _first_line(e))
     except (Error, asyncio.TimeoutError) as e:
+        missing = _missing_chrome(e) if isinstance(e, Error) else None
+        if missing is not None:
+            raise missing from e
         # Left unresolved on purpose, so a later launch tries again: a browser that cannot
         # start at all fails the run anyway, and caching one transient failure would drop the
         # masking for the whole process
@@ -408,6 +456,7 @@ async def open_browser(
     :param timeout: float seconds a navigation may take to get a response
     :param options: BrowserOptions | None the Chrome binary, extra flags and proxy
     :return: the browser's first page
+    :raises ChromeNotFoundError: when the Chrome to launch is not there
     """
 
     # Chrome locks the directory, so a profile cannot be shared by two live browsers.
@@ -431,9 +480,15 @@ async def open_browser(
 
         user_data_dir = str(profile_dir) if profile_dir is not None else ''
 
-        context = await playwright.chromium.launch_persistent_context(
-            user_data_dir, **launch_options(options, headless, user_agent, can_sandbox())
-        )
+        try:
+            context = await playwright.chromium.launch_persistent_context(
+                user_data_dir, **launch_options(options, headless, user_agent, can_sandbox())
+            )
+        except Error as e:
+            missing = _missing_chrome(e)
+            if missing is None:
+                raise
+            raise missing from e
 
         try:
             page = context.pages[0] if context.pages else await context.new_page()
