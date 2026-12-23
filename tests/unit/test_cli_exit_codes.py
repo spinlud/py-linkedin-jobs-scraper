@@ -4,9 +4,11 @@ browser in place of Chrome. No network, no browser."""
 from __future__ import annotations
 
 import importlib
+from pathlib import Path
 
 import pytest
 
+from linkedin_jobs_scraper import login
 from linkedin_jobs_scraper.cli.args import CliConfig
 from linkedin_jobs_scraper.cli.events import Feedback
 from linkedin_jobs_scraper.config import Config
@@ -207,3 +209,33 @@ def test_programmatic_scrape_job_still_skips_an_unloaded_job_silently(
     scraper.scrape_job(JOB_ID)
 
     assert (delivered, errors, not_found, invalid_sessions) == ([], [], [], [])
+
+
+def test_jobs_with_an_interactive_login_that_could_not_check_the_profile_exits_1(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    profile = tmp_path / 'profile'
+    profile.mkdir()
+    (profile / 'Local State').write_text('{}')
+    opened: list[object] = []
+
+    async def unchecked(*_args: object, **_kwargs: object) -> bool:
+        raise RuntimeError(login.CHECK_FAILED_MESSAGE)
+
+    def no_browser(*args: object, **_kwargs: object) -> None:
+        opened.append(args)
+        raise AssertionError('no browser may open')
+
+    monkeypatch.setattr(scraper_module, 'ensure_session', unchecked)
+    monkeypatch.setattr(scraper_module, 'open_browser', no_browser)
+    monkeypatch.setattr(login, 'open_browser', no_browser)
+
+    exit_code = main_module.main(
+        [*_jobs('--quiet'), '--interactive-login', '--chrome-profile', str(profile)]
+    )
+    captured = capsys.readouterr()
+
+    assert exit_code == 1
+    assert captured.out == ''
+    assert captured.err == f'error: {login.CHECK_FAILED_MESSAGE}\n'
+    assert opened == []
