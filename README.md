@@ -39,7 +39,7 @@
 </tr>
 </table>
 
-## Table of Contents
+## Table of contents
 
 <!-- toc -->
 
