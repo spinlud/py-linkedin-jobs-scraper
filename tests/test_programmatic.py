@@ -33,8 +33,9 @@ pytestmark = pytest.mark.skipif(
 )
 
 
-# Job ids captured live from the search run, so the single-job test can target a
-# currently-live posting rather than a hardcoded id LinkedIn may have removed.
+# Ids of the jobs the search run found with a salary or insights, so the single-job test can
+# target a currently-live posting known to show some, rather than a hardcoded id LinkedIn may
+# have removed.
 captured_job_ids: list[str] = []
 
 # A name that matches no LinkedIn location
@@ -115,7 +116,7 @@ def test_run(caplog: pytest.LogCaptureFixture) -> None:
         ),
     )
 
-    captured_job_ids.extend(d.job_id for d in data_events)
+    captured_job_ids.extend(d.job_id for d in data_events if d.salary or d.insights)
 
     assert error_events == []
     assert {(d.query, d.location) for d in data_events} == EXPECTED_SEARCHES
@@ -130,6 +131,7 @@ def test_run(caplog: pytest.LogCaptureFixture) -> None:
         and UNKNOWN_LOCATION in r.getMessage()
         for r in caplog.records
     )
+    assert captured_job_ids, 'no job of the search has a salary or insights'
 
 
 def test_scrape_single_job() -> None:

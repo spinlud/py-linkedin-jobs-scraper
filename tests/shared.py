@@ -102,6 +102,8 @@ def on_single_job_data(data: EventData) -> None:
     assert len(data.description_html) > 0
     assert len(data.date_text) > 0
     assert data.benefits == []
+    # The single-job tests target a posting whose search record shows a salary or insights
+    assert data.salary or data.insights
     assert not (data.is_easy_apply and data.apply_link)
     assert 'linkedin.com' not in urlparse(data.apply_link).netloc
 

@@ -40,8 +40,9 @@ ERROR_EVENT_PREFIX = '❌ error:'
 _JOBS_VIEW_RE = re.compile(r'/jobs/view/')
 _DIGITS_RE = re.compile(r'\d+')
 
-# A single-job scrape captured live from the search run, so the follow-up test targets a
-# currently-live posting rather than a hardcoded id LinkedIn may have removed.
+# Id of the first job the search run found with a salary or insights, so the follow-up test
+# targets a currently-live posting known to show some, rather than a hardcoded id LinkedIn may
+# have removed.
 captured_job_ids: list[str] = []
 
 
@@ -138,7 +139,9 @@ def test_jobs_search() -> None:
     for record in records:
         _assert_record_shape(record)
 
-    captured_job_ids.append(_numeric_id(records[0]['job_id']))
+    with_pills = [r for r in records if r['salary'] or r['insights']]
+    assert with_pills, 'no job of the search has a salary or insights'
+    captured_job_ids.append(_numeric_id(with_pills[0]['job_id']))
 
 
 def test_job_single() -> None:
@@ -155,6 +158,7 @@ def test_job_single() -> None:
     records = _parse_jsonl(result.stdout)
     assert len(records) == 1
     assert _numeric_id(records[0]['job_id']) == job_id
+    assert records[0]['salary'] or records[0]['insights']
 
 
 def test_job_not_found() -> None:
