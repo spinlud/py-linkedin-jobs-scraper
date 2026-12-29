@@ -2,6 +2,20 @@
 
 `linkedin-jobs-scraper` is a PyPI library and CLI that scrapes LinkedIn jobs through an authenticated headless Chrome. The entry points are the scripts in `package.json`. A sibling npm package aims for feature parity.
 
+## Agent skills
+
+### Issue tracker
+
+Issues and specs are tracked in GitHub Issues (`spinlud/py-linkedin-jobs-scraper`) via the `gh` CLI. See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+Default triage labels (`needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`). See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Single-context layout (`GLOSSARY.md` + `docs/adr/` at the repo root). See `docs/agents/domain.md`.
+
 ## Build contract
 
 - Work on one branch per spec or feature and open a PR; land tickets as commits on that branch with no per-ticket version bump.
