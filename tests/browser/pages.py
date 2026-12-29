@@ -8,7 +8,14 @@ from urllib.parse import urlencode
 
 from linkedin_jobs_scraper.utils.job_record import RawJobDetails, RawJobRecord
 from tests.unit.test_apply_link import CAPTURED_APPLY_SITE, CAPTURED_NAVIGATION
-from tests.unit.test_job_details import FRESH, REPOSTED, SAFETY_HREF, details
+from tests.unit.test_job_details import (
+    FRESH,
+    ORIGIN_HREF,
+    PILL_HREF,
+    REPOSTED,
+    SAFETY_HREF,
+    details,
+)
 from tests.unit.test_job_record import EASY_APPLY_PROMOTED, ORGANIC, VERIFIED_PROMOTED
 
 
@@ -238,8 +245,12 @@ def single_job(job_id: str) -> str:
             f'{HEAD}{NAVIGATION}<main><p>Unable to load the page</p><p>Job id provided may not be '
             'valid or the job posting has been removed.</p></main>'
         )
+    # The pills link to the job selected on the search panel, to the bare origin here
+    job = job_details(job_id, company_bio=True).replace(
+        f'href="{escape(PILL_HREF.format(job_id))}"', f'href="{ORIGIN_HREF}"'
+    )
     return (
-        f'{HEAD}{NAVIGATION}<main>{job_details(job_id, company_bio=True)}</main>'
+        f'{HEAD}{NAVIGATION}<main>{job}</main>'
         f'<script>{STREAM_DETAILS}{SERVER_ACTION_APPLY} '
         'streamDetails(document.querySelector("main"), true);</script>'
     )

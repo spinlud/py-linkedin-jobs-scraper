@@ -3,6 +3,13 @@
 Notable releases of `linkedin-jobs-scraper` are recorded here, in the format of
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [10.1.2] - 2026-12-29
+
+### Fixed
+
+- `scrape_job()`, `scrape_job_async()` and `lijs job` fill `salary` and `insights` again. They
+  came back empty because LinkedIn links those pills to its bare origin on the single job page.
+
 ## [10.1.1] - 2026-12-23
 
 ### Fixed

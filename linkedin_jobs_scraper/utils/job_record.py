@@ -257,13 +257,25 @@ def _top_line(texts: list[str]) -> list[str]:
     return []
 
 
+def _is_bare_origin(href: str) -> bool:
+    parts = urlsplit(href)
+    return (
+        parts.netloc == 'www.linkedin.com'
+        and parts.path in ('', '/')
+        and not parts.query
+        and not parts.fragment
+    )
+
+
 def _is_pill(anchor: RawAnchor, job_id: str, title: str) -> bool:
-    # A pill links back to the job it describes: on the search panel to the results with the
-    # job selected, on the single job page to the job itself. The title links there too.
+    # A pill links to the search results with its job selected, to the job's own page, or, on the
+    # single job page, to LinkedIn's bare origin. The title can link there too, and a navigation
+    # link to the bare origin is told apart by its aria-label.
     href = anchor['href']
     text = _clean(anchor['text'])
     points_at_job = f'currentJobId={job_id}' in href or f'/jobs/view/{job_id}/' in href
-    return points_at_job and bool(text) and text != title
+    is_pill_link = points_at_job or (_is_bare_origin(href) and not anchor['label'])
+    return is_pill_link and bool(text) and text != title
 
 
 def decode_safety_redirect(href: str) -> str:
