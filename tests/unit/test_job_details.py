@@ -221,6 +221,70 @@ def test_pills_of_the_single_job_page_point_at_the_job_view() -> None:
     assert parse_job_details(raw, NOW).insights == ['On-site', 'Full-time']
 
 
+# The anchors of the single job page, whose pills link to LinkedIn's bare origin
+ORIGIN_HREF = 'https://www.linkedin.com/'
+SINGLE_JOB_SALARY: RawAnchor = {'text': '$185K/yr - $220K/yr', 'href': ORIGIN_HREF, 'label': ''}
+SINGLE_JOB: RawJobDetails = {
+    **details('4500490256', 'United States · 2 days ago · 12 applicants'),
+    'top_texts': ['Lantern', 'Software Engineer', 'United States · 2 days ago · 12 applicants'],
+    'anchors': [
+        {
+            'text': 'Lantern',
+            'href': 'https://www.linkedin.com/company/lanternhq/life/',
+            'label': 'Company, Lantern.',
+        },
+        SINGLE_JOB_SALARY,
+        {'text': 'On-site', 'href': ORIGIN_HREF, 'label': ''},
+        {'text': 'Full-time', 'href': ORIGIN_HREF, 'label': ''},
+        {
+            'text': 'Apply',
+            'href': 'https://www.linkedin.com/safety/go/?url=https%3A%2F%2Fexample%2Ecom%2Fjobs',
+            'label': 'Apply on company website',
+        },
+        {'text': 'Unlock Premium free trial', 'href': PREMIUM_HREF, 'label': ''},
+        {'text': 'Unlock Premium free trial', 'href': PREMIUM_HREF, 'label': ''},
+        {'text': 'Jane Doe', 'href': 'https://www.linkedin.com/in/jane-doe-example/', 'label': ''},
+        {
+            'text': 'Message',
+            'href': 'https://www.linkedin.com/messaging/compose/'
+            '?jobPostingUrn=urn%3Ali%3Afsd_jobPosting%3A4500490256',
+            'label': 'Message',
+        },
+    ],
+}
+
+
+def test_pills_of_the_single_job_page_point_at_the_bare_origin() -> None:
+    job = parse_job_details(SINGLE_JOB, NOW)
+    assert job.salary == '$185K/yr - $220K/yr'
+    assert job.insights == ['On-site', 'Full-time']
+
+
+def test_a_single_job_page_without_a_salary_pill() -> None:
+    raw: RawJobDetails = {
+        **SINGLE_JOB,
+        'anchors': [anchor for anchor in SINGLE_JOB['anchors'] if anchor != SINGLE_JOB_SALARY],
+    }
+    job = parse_job_details(raw, NOW)
+    assert job.salary == ''
+    assert job.insights == ['On-site', 'Full-time']
+
+
+@pytest.mark.parametrize(
+    'anchor',
+    [
+        {'text': 'Software Engineer', 'href': ORIGIN_HREF, 'label': ''},
+        {'text': 'Home', 'href': ORIGIN_HREF, 'label': 'Home, 1 new notification'},
+    ],
+    ids=['title', 'labelled navigation link'],
+)
+def test_a_bare_origin_link_that_is_no_pill(anchor: RawAnchor) -> None:
+    raw: RawJobDetails = {**SINGLE_JOB, 'anchors': [anchor, *SINGLE_JOB['anchors']]}
+    job = parse_job_details(raw, NOW)
+    assert job.salary == '$185K/yr - $220K/yr'
+    assert job.insights == ['On-site', 'Full-time']
+
+
 def test_an_external_job_decodes_its_safety_redirect() -> None:
     raw: RawJobDetails = {
         **REPOSTED,

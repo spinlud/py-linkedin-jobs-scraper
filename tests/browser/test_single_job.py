@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 
 import pytest
@@ -45,6 +46,18 @@ def test_a_single_job_is_delivered_from_its_own_page(linkedin: FakeLinkedin) -> 
         )
     ]
     assert linkedin.requested == ['/', '/jobs/view/4438239210/']
+
+
+def test_a_single_job_scraped_async_delivers_its_pills(linkedin: FakeLinkedin) -> None:
+    scraper = LinkedinScraper(slow_mo=0.2)
+    delivered: list[EventData] = []
+    scraper.on(Events.DATA, delivered.append)
+
+    asyncio.run(scraper.scrape_job_async('4438239210'))
+
+    assert [(data.salary, data.insights) for data in delivered] == [
+        ('30K EUR/yr - 50K EUR/yr', ['Hybrid', 'Full-time'])
+    ]
 
 
 def test_a_job_that_was_taken_down_is_not_found(linkedin: FakeLinkedin) -> None:
