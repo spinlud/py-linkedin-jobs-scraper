@@ -363,6 +363,43 @@ def test_a_company_section_without_text_yet_is_waited_for(
     assert delivered == ['201-500 employees']
 
 
+class UnsettledPeoplePage(FakePage):
+    """The people of a job never load, and the panel says the first job is promoted."""
+
+    def read_details(self, job_id: str) -> RawJobDetails:
+        details = super().read_details(job_id)
+        details['people_settled'] = False
+        if job_id == JOB_IDS[0]:
+            details['top_texts'].append('Promoted by hirer · Responses managed off LinkedIn')
+        return details
+
+
+@pytest.mark.parametrize(
+    'skip_promoted_jobs, job_id', [(False, JOB_IDS[0]), (True, JOB_IDS[1])], ids=['read', 'skipped']
+)
+def test_a_searched_job_is_delivered_with_a_warning_when_its_people_never_load(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    skip_promoted_jobs: bool,
+    job_id: str,
+) -> None:
+    scraper = _scraper(monkeypatch, UnsettledPeoplePage())
+    delivered: list[EventData] = []
+    scraper.on(Events.DATA, delivered.append)
+    options = QueryOptions(locations=['103350119'], limit=1, skip_promoted_jobs=skip_promoted_jobs)
+
+    with caplog.at_level(logging.WARNING):
+        scraper.run(Query(query='engineer', options=options))
+
+    (data,) = delivered
+    assert data.job_id == job_id
+    assert data.company_employee_count == '201-500 employees'
+    assert data.hiring_team == []
+    # A skipped job has no record for the warning to be about
+    (warning,) = [text for text in caplog.messages if 'its hiring team is unknown' in text]
+    assert job_id in warning
+
+
 class MisreadProbeBrowser(FakePage):
     """The page answers `misread` to the script containing `probe`."""
 

@@ -109,42 +109,23 @@ def test_a_job_is_read_once_its_people_have_loaded(
     assert _warnings(caplog) == []
 
 
-@pytest.mark.parametrize(
-    'scrape, contents',
-    [(_search, pages.PEOPLE_SKELETON), (_single_job, pages.PEOPLE_SKELETON), (_single_job, None)],
-    ids=['search, skeleton', 'single job, skeleton', 'single job, no slot'],
-)
+@pytest.mark.parametrize('contents', [pages.PEOPLE_SKELETON, None], ids=['skeleton', 'no slot'])
 def test_a_job_whose_people_never_load_is_delivered_with_a_warning(
     linkedin: FakeLinkedin,
     caplog: pytest.LogCaptureFixture,
     short_wait: None,
-    scrape: Scrape,
     contents: str | None,
 ) -> None:
     linkedin.people_slot = pages.PeopleSlot(contents)
 
     with caplog.at_level(logging.WARNING):
-        (data,) = _delivered(scrape)
+        (data,) = _delivered(_single_job)
 
     assert data.job_id == JOB_ID
     assert data.company_employee_count == '201-500 employees'
     assert data.hiring_team == []
     (warning,) = _warnings(caplog)
     assert JOB_ID in warning
-
-
-def test_a_skipped_job_does_not_warn_about_its_people(
-    linkedin: FakeLinkedin, caplog: pytest.LogCaptureFixture, short_wait: None
-) -> None:
-    linkedin.search = pages.search(cards=pages.UNMARKED_CARDS)
-    linkedin.people_slot = pages.PeopleSlot(pages.PEOPLE_SKELETON)
-    options = QueryOptions(locations=['103350119'], limit=1, skip_promoted_jobs=True)
-
-    with caplog.at_level(logging.WARNING):
-        (data,) = _delivered(lambda scraper: scraper.run(Query(query='engineer', options=options)))
-
-    (warning,) = _warnings(caplog)
-    assert data.job_id in warning
 
 
 def test_the_hiring_team_of_a_searched_job_changes_nothing_else(linkedin: FakeLinkedin) -> None:
