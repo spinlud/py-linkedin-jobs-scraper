@@ -93,7 +93,9 @@ def test_title_falls_back_to_the_visible_line_without_a_dismiss_label() -> None:
     [
         (VERIFIED_PROMOTED, True),
         (EASY_APPLY_PROMOTED, True),
+        ({**ORGANIC, 'card_texts': [*ORGANIC['card_texts'], 'Promoted by hirer']}, True),
         (ORGANIC, False),
+        ({**ORGANIC, 'card_texts': [*ORGANIC['card_texts'], 'Promoted to Manager']}, False),
     ],
 )
 def test_promoted_cards_are_flagged(raw: RawJobRecord, promoted: bool) -> None:
