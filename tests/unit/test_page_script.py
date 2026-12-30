@@ -168,10 +168,13 @@ DETAILS = {
     'top_texts': ['Lexroom', 'Junior Software Engineer'],
     'anchors': [ANCHOR],
     'button_labels': ['Easy Apply to this job'],
+    'image_labels': ['Verified job'],
     'company_img': '',
     'description_text': 'About the job',
     'description_html': '<h2>About the job</h2>',
+    'about_texts': ['About the job'],
     'company_texts': [],
+    'company_description_text': '',
 }
 
 
@@ -193,6 +196,13 @@ def test_job_details_are_read_as_the_page_gave_them() -> None:
 def test_job_details_name_their_wrong_field(field: str) -> None:
     with pytest.raises(PageAnswerError, match=f'^{field}: '):
         read_job_details({**DETAILS, field: None})
+
+
+@pytest.mark.parametrize('field', DETAILS)
+def test_job_details_name_their_missing_field(field: str) -> None:
+    answer = {key: value for key, value in DETAILS.items() if key != field}
+    with pytest.raises(PageAnswerError, match=f'^{field}: missing'):
+        read_job_details(answer)
 
 
 @pytest.mark.parametrize('field', ANCHOR)

@@ -248,10 +248,13 @@ class FakePage:
             ],
             'anchors': [],
             'button_labels': [],
+            'image_labels': [],
             'company_img': '',
             'description_text': 'Lexroom is building the AI platform where legal work gets done.',
             'description_html': '<p>Lexroom is building the AI platform where legal work gets done.</p>',
+            'about_texts': [],
             'company_texts': ['Lexroom', '201-500 employees'],
+            'company_description_text': '',
         }
 
 

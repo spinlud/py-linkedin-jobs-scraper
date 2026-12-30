@@ -249,8 +249,8 @@ READ_JOB_CARD_SCRIPT = r"""([selector, jobId]) => {
     };
 }"""
 
-# Whether a link goes to a company's page. The details hold no key for "About the company", so
-# its link is what tells that section apart, wherever LinkedIn's own markup puts it.
+# Whether a link goes to a company's page: what tells the company's bio from the posting, and
+# "About the company" from the other sections when it does not carry its key
 IS_COMPANY_LINK = r"""
     const isCompanyLink = a => {
         try {
@@ -316,9 +316,10 @@ FIND_ABOUT_THE_JOB = (
 # Collects the raw pieces of a job's detail components for `parse_job_details`, on the search
 # panel and on the single job page alike: the "About the job" section, the "About the company"
 # section, and the top card, which is what precedes "About the job" in its column. "About the
-# company" is the section, after "About the job", around the first company link outside a
-# posting box (a bio's own links are inside one): its nearest container with a heading that
-# does not hold "About the job" too. Returns null until "About the job" is there.
+# company" carries a key made of the job's id. Without it, it is the section, after "About the
+# job", around the first company link outside a posting box (a bio's own links are inside one):
+# its nearest container with a heading that does not hold "About the job" too. Returns null
+# until "About the job" is there.
 READ_JOB_DETAILS_SCRIPT = (
     r"""(jobId) => {"""
     + FIND_ABOUT_THE_JOB
@@ -332,6 +333,13 @@ READ_JOB_DETAILS_SCRIPT = (
     const {section: about, column} = found;
 
     const findCompany = () => {
+        const keyed = column.querySelector(
+            `[componentkey="JobDetails_AboutTheCompany_${jobId}"]`);
+
+        if (keyed) {
+            return keyed;
+        }
+
         const link = Array.from(column.querySelectorAll('a[href]')).find(a =>
             !about.contains(a)
             && (about.compareDocumentPosition(a) & Node.DOCUMENT_POSITION_FOLLOWING)
@@ -350,6 +358,9 @@ READ_JOB_DETAILS_SCRIPT = (
     // The posting itself; the rest of the component is its heading and sections such as
     // "Benefits found in job post"
     const description = about.querySelector('[data-testid="expandable-text-box"]') || about;
+    const companyBox = company
+        ? company.querySelector('[data-testid="expandable-text-box"]')
+        : null;
 
     return {
         job_id: jobId,
@@ -360,14 +371,19 @@ READ_JOB_DETAILS_SCRIPT = (
             label: e.getAttribute('aria-label') || '',
         })),
         button_labels: above('button[aria-label]').map(e => e.getAttribute('aria-label')),
+        image_labels: above('[role="img"][aria-label]').map(e => e.getAttribute('aria-label')),
         company_img: img ? (img.getAttribute('src') || '') : '',
         description_text: description.innerText || '',
         description_html: description.innerHTML || '',
+        about_texts: Array.from(about.querySelectorAll('h1, h2, h3, h4, h5, h6, p'))
+            .filter(e => !description.contains(e) && !e.contains(description))
+            .map(e => e.innerText || ''),
         company_texts: company
             ? Array.from(company.querySelectorAll('p, span'))
-                .filter(e => e.children.length === 0)
+                .filter(e => e.children.length === 0 && !(companyBox && companyBox.contains(e)))
                 .map(e => e.innerText || '')
             : [],
+        company_description_text: companyBox ? companyBox.innerText || '' : '',
     };
 }"""
 )

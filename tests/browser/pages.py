@@ -173,15 +173,41 @@ def _cards(cards: list[RawJobRecord], key_prefix: str) -> str:
 
 COMPANY_HREF = 'https://www.linkedin.com/company/lex-room/life/'
 COMPANY_BIO = 'Lexroom builds software for lawyers.'
+COMPANY_KEY = 'JobDetails_AboutTheCompany_{}'
+
+# The expand toggle of a text box
+EXPAND_TOGGLE = (
+    '<button data-testid="expandable-text-button"><span><span><span>…</span><span> more</span>'
+    '</span></span></button>'
+)
+
+# The jobs LinkedIn suggests under the one on its own page: other jobs' markers, and a link to
+# another company
+MORE_JOBS = """
+    <div componentkey="JobDetailsSimilarJobsSlot_{}"><div>
+        <h2>More jobs</h2>
+        <a href="https://www.linkedin.com/company/other-co/life/">Other Co</a>
+        <p>Data Engineer (Verified job)<br>Data Engineer
+            <span role="img" aria-label="Verified job"></span></p>
+        <p>Other Co</p><p>Rome (Hybrid)</p><p>Actively reviewing applicants</p>
+        <p>Posted 1 week ago</p><p> · </p><p>Be an early applicant</p><p> · </p><p>Promoted</p>
+        <p>Benefits found in job post</p><p>Pension plan</p>
+        <p>9 followers</p><p>Banking</p><p> • </p><p>1 employee</p><p> • </p><p>1 on LinkedIn</p>
+    </div></div>
+"""
 
 
 def _spans(texts: list[str]) -> str:
     return ''.join(f'<p><span>{escape(text)}</span></p>' for text in texts)
 
 
-def job_details(job_id: str, company_bio: bool = False) -> str:
-    """The column of a job's details, with the company's bio as the single job page shows it.
-    Every component is keyed by an id unrelated to the job's."""
+def _image_labels(labels: list[str]) -> str:
+    return ''.join(f'<span role="img" aria-label="{escape(label)}"></span>' for label in labels)
+
+
+def job_details(job_id: str, more_jobs: str = '') -> str:
+    """The column of a job's details, then the components of more_jobs. The "About the job"
+    component is keyed by an id unrelated to the job's."""
     job = JOBS[job_id]
     anchors = ''.join(
         f'<a href="{escape(anchor["href"])}" aria-label="{escape(anchor["label"])}">'
@@ -192,24 +218,28 @@ def job_details(job_id: str, company_bio: bool = False) -> str:
     # The company's name and followers are its link, the rest of its line follows
     name, rest = job['company_texts'][:2], job['company_texts'][2:]
     bio = (
-        f'<div data-testid="expandable-text-box"><p>{COMPANY_BIO}</p><button>… more</button></div>'
-        if company_bio
+        f'<p><span data-testid="expandable-text-box">{COMPANY_BIO}{EXPAND_TOGGLE}</span></p>'
+        if job['company_description_text']
         else ''
     )
+    # The heading of the section is part of its texts
+    about = _paragraphs(job['about_texts'][1:])
     return f"""
         <div data-testid="lazy-column">
             {_image(job['company_img'])}{_paragraphs(job['top_texts'])}{anchors}
-            {_buttons(job['button_labels'])}
+            {_image_labels(job['image_labels'])}{_buttons(job['button_labels'])}
             <div componentkey="934fb97d-ca4a-4f88-9665-aaf07fc70913">
                 <h2>About the job</h2>
                 <div data-testid="expandable-text-box">{posting}<button>… more</button></div>
+                <hr>{about}
             </div>
-            <div componentkey="526f5016-752c-4d39-bf88-90ad609d1f0a">
+            <div componentkey="{COMPANY_KEY.format(job_id)}">
                 <div><div><h2>About the company</h2></div><div>
                     <div><a href="{COMPANY_HREF}"><img src="data:,">{_spans(name)}</a></div>
                     <div>{_spans(rest)}</div>{bio}
                 </div></div>
             </div>
+            {more_jobs}
         </div>
     """
 
@@ -261,7 +291,7 @@ def single_job(job_id: str) -> str:
             'valid or the job posting has been removed.</p></main>'
         )
     # The pills link to the job selected on the search panel, to the bare origin here
-    job = job_details(job_id, company_bio=True).replace(
+    job = job_details(job_id, MORE_JOBS.format(job_id)).replace(
         f'href="{escape(PILL_HREF.format(job_id))}"', f'href="{ORIGIN_HREF}"'
     )
     return (

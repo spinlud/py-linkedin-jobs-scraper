@@ -102,6 +102,40 @@ def test_promoted_cards_are_flagged(raw: RawJobRecord, promoted: bool) -> None:
     assert parse_job_record(raw).promoted is promoted
 
 
+@pytest.mark.parametrize(
+    'raw, verified, reviewing, early',
+    [
+        (VERIFIED_PROMOTED, True, False, False),
+        (EASY_APPLY_PROMOTED, False, True, True),
+        (ORGANIC, False, False, True),
+        (
+            {
+                **ORGANIC,
+                'card_texts': [
+                    'Verified Cobol Developer',
+                    'Be an early applicant',
+                    'Actively reviewing applicants',
+                    'Be an early applicant to this job',
+                ],
+            },
+            False,
+            False,
+            False,
+        ),
+    ],
+    ids=['verified', 'reviewing', 'organic', 'the same words elsewhere on the card'],
+)
+def test_the_signals_of_a_card(
+    raw: RawJobRecord, verified: bool, reviewing: bool, early: bool
+) -> None:
+    job = parse_job_record(raw)
+    assert (job.verified, job.actively_reviewing, job.early_applicant) == (
+        verified,
+        reviewing,
+        early,
+    )
+
+
 def test_record_becomes_event_data() -> None:
     data = parse_job_record(ORGANIC).event_data(query='cobol', location='Italy', job_index=3)
     assert data.query == 'cobol'
@@ -118,6 +152,7 @@ def test_a_card_missing_its_texts_yields_empty_fields() -> None:
     raw: RawJobRecord = {'job_id': '1', 'card_texts': [], 'card_labels': [], 'card_img': ''}
     job = parse_job_record(raw)
     assert (job.title, job.company, job.place, job.promoted) == ('', '', '', False)
+    assert (job.verified, job.actively_reviewing, job.early_applicant) == (False, False, False)
 
 
 @pytest.mark.parametrize(

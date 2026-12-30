@@ -40,6 +40,15 @@ VERIFIED = EventData(
     salary='30K EUR/yr - 50K EUR/yr',
     applicant_count='Over 100 people clicked apply',
     reposted=True,
+    is_verified=True,
+    is_promoted=True,
+    is_actively_reviewing=False,
+    is_early_applicant=False,
+    company_industry='Technology, Information and Internet',
+    company_followers='36,320 followers',
+    company_linkedin_members='330 on LinkedIn',
+    company_description='Lexroom builds software for lawyers.',
+    job_post_benefits=['Commuter benefits', 'Disability insurance', '401(k)'],
 )
 EASY_APPLY = VERIFIED._replace(
     job_id='4492629290',
@@ -54,6 +63,9 @@ EASY_APPLY = VERIFIED._replace(
     is_easy_apply=True,
     applicant_count='13 applicants',
     reposted=False,
+    is_verified=False,
+    is_actively_reviewing=True,
+    is_early_applicant=True,
 )
 ORGANIC = VERIFIED._replace(
     job_id='4493630969',
@@ -67,6 +79,9 @@ ORGANIC = VERIFIED._replace(
     date='2025-11-23',
     date_text='1 year ago',
     reposted=False,
+    is_verified=False,
+    is_promoted=False,
+    is_early_applicant=True,
 )
 BEGIN = EventBegin(total=99, total_capped=True, location='103350119', resolved_location='Italy')
 

@@ -150,10 +150,13 @@ def read_job_details(answer: object) -> RawJobDetails:
         'top_texts': read_texts(raw, 'top_texts'),
         'anchors': [_read_anchor(anchor) for anchor in read_list(raw, 'anchors')],
         'button_labels': read_texts(raw, 'button_labels'),
+        'image_labels': read_texts(raw, 'image_labels'),
         'company_img': read_str(raw, 'company_img'),
         'description_text': read_str(raw, 'description_text'),
         'description_html': read_str(raw, 'description_html'),
+        'about_texts': read_texts(raw, 'about_texts'),
         'company_texts': read_texts(raw, 'company_texts'),
+        'company_description_text': read_str(raw, 'company_description_text'),
     }
 
 

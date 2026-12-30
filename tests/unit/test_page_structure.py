@@ -141,10 +141,13 @@ class StructurePage(FakePage):
             'top_texts': [],
             'anchors': [],
             'button_labels': [],
+            'image_labels': [],
             'company_img': '',
             'description_text': '',
             'description_html': '',
+            'about_texts': [],
             'company_texts': [],
+            'company_description_text': '',
         }
 
 

@@ -61,13 +61,20 @@ class RawJobDetails(TypedDict):
     anchors: list[RawAnchor]
     # aria-label of every button above the "About the job" component
     button_labels: list[str]
+    # aria-label of every role="img" element above the "About the job" component: the company's
+    # logo, the job's "Verified job" marker, the badges of the profiles shown there
+    image_labels: list[str]
     company_img: str
     # innerText and innerHTML of the posting's text box in the "About the job" component, its
     # expand toggle included; of the whole component, heading included, when it has no box
     description_text: str
     description_html: str
-    # Leaf texts of the "About the company" component
+    # Texts of the headings and paragraphs of the "About the job" component outside its text box
+    about_texts: list[str]
+    # Leaf texts of the "About the company" component, its text box left out
     company_texts: list[str]
+    # innerText of the company's text box, its expand toggle included; '' when it has no box
+    company_description_text: str
 
 
 class JobDetails(NamedTuple):
@@ -88,10 +95,16 @@ class JobDetails(NamedTuple):
     apply_link: str
     company_link: str
     company_employee_count: str
+    company_industry: str
+    company_followers: str
+    company_linkedin_members: str
+    company_description: str
     description: str
     description_html: str
-    # Internal to the scraper, not part of the event data
+    job_post_benefits: list[str]
+    verified: bool
     promoted: bool
+    actively_reviewing: bool
 
     def event_data(self, query: str = '', location: str = '', job_index: int = -1) -> EventData:
         return EventData(
@@ -116,6 +129,17 @@ class JobDetails(NamedTuple):
             is_easy_apply=self.is_easy_apply,
             applicant_count=self.applicant_count,
             reposted=self.reposted,
+            is_verified=self.verified,
+            is_promoted=self.promoted,
+            # The panel shows some other status in its place, so its absence says nothing, and
+            # it never says whether an applicant would be early
+            is_actively_reviewing=True if self.actively_reviewing else None,
+            is_early_applicant=None,
+            company_industry=self.company_industry,
+            company_followers=self.company_followers,
+            company_linkedin_members=self.company_linkedin_members,
+            company_description=self.company_description,
+            job_post_benefits=list(self.job_post_benefits),
         )
 
 
@@ -126,7 +150,10 @@ class JobRecord(NamedTuple):
     place: str
     company_img_link: str
     link: str
+    verified: bool
     promoted: bool
+    actively_reviewing: bool
+    early_applicant: bool
     benefits: list[str]
 
     def event_data(
@@ -146,6 +173,11 @@ class JobRecord(NamedTuple):
             company_img_link=self.company_img_link or base.company_img_link,
             place=self.place or base.place,
             benefits=self.benefits,
+            is_verified=self.verified or base.is_verified,
+            is_promoted=self.promoted or base.is_promoted,
+            is_actively_reviewing=self.actively_reviewing or bool(base.is_actively_reviewing),
+            is_early_applicant=self.early_applicant,
+            job_post_benefits=list(base.job_post_benefits),
         )
 
 
@@ -161,6 +193,15 @@ _DISMISS_LABEL = re.compile(r'^Dismiss (?P<title>.+) job$')
 # The markers of a sponsored posting, each a whole segment: a footer item of the card or a
 # segment of the panel's status line
 _PROMOTED_MARKERS = frozenset({'Promoted', 'Promoted by hirer'})
+
+# The verified marker: a suffix of the card title's screen reader line, and an image of the panel.
+# "Verified" alone is the badge of a member's profile.
+_VERIFIED_SUFFIX = '(Verified job)'
+_VERIFIED_LABEL = 'Verified job'
+
+# Each a whole footer item of the card; the first is a segment of the panel's status line too
+_ACTIVELY_REVIEWING = 'Actively reviewing applicants'
+_EARLY_APPLICANT = 'Be an early applicant'
 
 # The card's benefits pill lists benefit names, optionally followed by a remainder
 # ("Medical, Vision, Dental, 401(k), +1 benefit"), or holds only a count ("9 benefits"). A
@@ -203,6 +244,12 @@ _SAFETY_REDIRECT_PATH = '/safety/go/'
 
 _COMPANY_PATH = re.compile(r'^/company/[^/]+/')
 _EMPLOYEE_COUNT = re.compile(r'\bemployees?$')
+_LINKEDIN_MEMBERS = re.compile(r'^\d\S* on LinkedIn$')
+_FOLLOWERS = re.compile(r'^\d\S* followers?$')
+# Joins the industry, the employee count and the members on LinkedIn into the company's line
+_COMPANY_LINE_BULLET = '•'
+
+_BENEFITS_HEADING = 'Benefits found in job post'
 
 # Neither the component's own heading nor the text box's expand toggle is part of the posting
 _ABOUT_HEADING_TEXT = re.compile(r'^\s*About the job\s*')
@@ -250,7 +297,10 @@ def parse_job_record(raw: RawJobRecord) -> JobRecord:
         place=texts[2] if len(texts) > 2 else '',
         company_img_link=raw['card_img'],
         link=_job_link(job_id),
+        verified=bool(texts) and _VERIFIED_SUFFIX in texts[0],
         promoted=_is_promoted(texts[3:]),
+        actively_reviewing=_ACTIVELY_REVIEWING in texts[3:],
+        early_applicant=_EARLY_APPLICANT in texts[3:],
         benefits=_benefits(texts[3:]),
     )
 
@@ -361,6 +411,35 @@ def _company_link(anchors: list[RawAnchor]) -> str:
     return ''
 
 
+def _company_line(texts: list[str]) -> list[str]:
+    """The segments of the first run of texts joined by bullets, [] when there is none"""
+    if _COMPANY_LINE_BULLET not in texts:
+        return []
+    bullet = texts.index(_COMPANY_LINE_BULLET)
+    segments = texts[max(bullet - 1, 0) : bullet]
+    while texts[bullet : bullet + 1] == [_COMPANY_LINE_BULLET]:
+        segments += texts[bullet + 1 : bullet + 2]
+        bullet += 2
+    return segments
+
+
+def _company_industry(texts: list[str]) -> str:
+    # The segment of the line that is neither of its counts; more than one names no industry
+    others = [
+        segment
+        for segment in _company_line(texts)
+        if not _EMPLOYEE_COUNT.search(segment) and not _LINKEDIN_MEMBERS.match(segment)
+    ]
+    return others[0] if len(others) == 1 else ''
+
+
+def _job_post_benefits(texts: list[str]) -> list[str]:
+    if _BENEFITS_HEADING not in texts:
+        return []
+    following = texts[texts.index(_BENEFITS_HEADING) + 1 :]
+    return [item for item in map(_clean, following[0].split(',')) if item] if following else []
+
+
 def parse_job_details(raw: RawJobDetails, now: datetime) -> JobDetails:
     job_id = raw['job_id']
     texts = [_clean(text) for text in raw['top_texts']]
@@ -376,7 +455,7 @@ def parse_job_details(raw: RawJobDetails, now: datetime) -> JobDetails:
     pills = [_clean(anchor['text']) for anchor in raw['anchors'] if _is_pill(anchor, job_id, title)]
     salary = next((text for text in pills if _SALARY.search(text)), '')
     labels = raw['button_labels'] + [anchor['label'] for anchor in raw['anchors']]
-    company_texts = [_clean(text) for text in raw['company_texts']]
+    company_texts = [text for text in map(_clean, raw['company_texts']) if text]
 
     return JobDetails(
         job_id=job_id,
@@ -396,13 +475,22 @@ def parse_job_details(raw: RawJobDetails, now: datetime) -> JobDetails:
         company_employee_count=next(
             (text for text in company_texts if _EMPLOYEE_COUNT.search(text)), ''
         ),
+        company_industry=_company_industry(company_texts),
+        company_followers=next((text for text in company_texts if _FOLLOWERS.match(text)), ''),
+        company_linkedin_members=next(
+            (text for text in company_texts if _LINKEDIN_MEMBERS.match(text)), ''
+        ),
+        company_description=_EXPAND_TOGGLE_TEXT.sub('', raw['company_description_text']).strip(),
         description=_EXPAND_TOGGLE_TEXT.sub(
             '', _ABOUT_HEADING_TEXT.sub('', raw['description_text'])
         ).strip(),
         description_html=_EXPAND_TOGGLE_HTML.sub(
             '', _ABOUT_HEADING_HTML.sub('', raw['description_html'], count=1)
         ).strip(),
+        job_post_benefits=_job_post_benefits([_clean(text) for text in raw['about_texts']]),
+        verified=_VERIFIED_LABEL in raw['image_labels'],
         promoted=_is_promoted(status_segments),
+        actively_reviewing=_ACTIVELY_REVIEWING in status_segments,
     )
 
 
