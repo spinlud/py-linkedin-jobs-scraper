@@ -173,6 +173,66 @@ def test_a_panel_without_a_top_line_yields_empty_fields() -> None:
     )
 
 
+TOP_LINE = 'Milan, Lombardy, Italy · 2 days ago · 12 applicants'
+PREMIUM_TEXT = 'Get AI-powered advice on this job and more exclusive features with Premium.'
+
+
+def _with_top_texts(*texts: str) -> RawJobDetails:
+    return {**FRESH, 'top_texts': ['Lexroom', 'Junior Software Engineer ', *texts]}
+
+
+@pytest.mark.parametrize(
+    'following',
+    [
+        ('Promoted by hirer · Responses managed off LinkedIn', PREMIUM_TEXT),
+        ('Promoted by hirer', PREMIUM_TEXT),
+        ('Promoted',),
+        ('Responses managed off LinkedIn · Promoted by hirer', PREMIUM_TEXT),
+        (' \n', 'Promoted by hirer'),
+    ],
+)
+def test_a_marker_in_the_status_line_flags_the_job_as_promoted(following: tuple[str, ...]) -> None:
+    job = parse_job_details(_with_top_texts(TOP_LINE, *following), NOW)
+    assert job.promoted is True
+    assert (job.place, job.date_text, job.applicant_count) == (
+        'Milan, Lombardy, Italy',
+        '2 days ago',
+        '12 applicants',
+    )
+
+
+@pytest.mark.parametrize(
+    'texts',
+    [
+        (TOP_LINE, 'Responses managed off LinkedIn', PREMIUM_TEXT),
+        (TOP_LINE,),
+        ('Promoted by hirer', PREMIUM_TEXT),
+        (f'{TOP_LINE} · Promoted by hirer',),
+        (TOP_LINE, 'Responses managed off LinkedIn', 'Promoted by hirer'),
+        (TOP_LINE, 'Promoted to Senior Manager'),
+    ],
+    ids=[
+        'status line without the marker',
+        'no status line',
+        'no top line',
+        'marker in the top line',
+        'marker in a later headline',
+        'longer text starting like the marker',
+    ],
+)
+def test_a_job_without_a_marker_in_the_status_line_is_not_promoted(texts: tuple[str, ...]) -> None:
+    assert parse_job_details(_with_top_texts(*texts), NOW).promoted is False
+
+
+def test_a_marker_in_the_description_does_not_flag_the_job_as_promoted() -> None:
+    raw: RawJobDetails = {
+        **_with_top_texts(TOP_LINE),
+        'description_text': 'About the job\n\nPromoted by hirer',
+        'description_html': '<h2>About the job</h2><p>Promoted by hirer</p>',
+    }
+    assert parse_job_details(raw, NOW).promoted is False
+
+
 def test_salary_pill_is_separated_from_the_insights() -> None:
     job = parse_job_details(REPOSTED, NOW)
     assert job.salary == '30K EUR/yr - 50K EUR/yr'
@@ -458,6 +518,7 @@ def test_every_field_of_the_panel_reaches_the_event_data() -> None:
         company_employee_count='201-500 employees',
         description='Lexroom is building the AI platform.',
         description_html='<p>Lexroom is building the AI platform.</p>',
+        promoted=True,
     )
 
     assert job.event_data(query='engineer', location='Milan', job_index=3) == EventData(

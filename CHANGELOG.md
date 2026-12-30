@@ -3,6 +3,13 @@
 Notable releases of `linkedin-jobs-scraper` are recorded here, in the format of
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [10.1.3] - 2026-12-30
+
+### Fixed
+
+- `skip_promoted_jobs` (`--skip-promoted-jobs`) again skips jobs that LinkedIn marks as promoted
+  only in the detail panel.
+
 ## [10.1.2] - 2026-12-29
 
 ### Fixed

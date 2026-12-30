@@ -54,7 +54,8 @@ class RawJobDetails(TypedDict):
 
     job_id: str
     # innerText of every <p> above the "About the job" component, in document order: company,
-    # title, the top line ("<place> · <date> · <applicants>"), then whatever follows
+    # title, the top line ("<place> · <date> · <applicants>"), the optional status line
+    # ("Promoted by hirer · Responses managed off LinkedIn"), then whatever follows
     top_texts: list[str]
     # Every anchor above the "About the job" component, in document order
     anchors: list[RawAnchor]
@@ -89,6 +90,8 @@ class JobDetails(NamedTuple):
     company_employee_count: str
     description: str
     description_html: str
+    # Internal to the scraper, not part of the event data
+    promoted: bool
 
     def event_data(self, query: str = '', location: str = '', job_index: int = -1) -> EventData:
         return EventData(
@@ -155,8 +158,9 @@ class ResultsTotal(NamedTuple):
 # The card's dismiss button names the job: "Dismiss <title> job"
 _DISMISS_LABEL = re.compile(r'^Dismiss (?P<title>.+) job$')
 
-# The card's only marker of a sponsored posting, a footer item of its own
-_PROMOTED = 'Promoted'
+# The markers of a sponsored posting, each a whole segment: a footer item of the card or a
+# segment of the panel's status line
+_PROMOTED_MARKERS = frozenset({'Promoted', 'Promoted by hirer'})
 
 # The card's benefits pill lists benefit names, optionally followed by a remainder
 # ("Medical, Vision, Dental, 401(k), +1 benefit"), or holds only a count ("9 benefits"). A
@@ -231,6 +235,10 @@ def _benefits(texts: list[str]) -> list[str]:
     return []
 
 
+def _is_promoted(segments: list[str]) -> bool:
+    return not _PROMOTED_MARKERS.isdisjoint(segments)
+
+
 def parse_job_record(raw: RawJobRecord) -> JobRecord:
     texts = [_clean(text) for text in raw['card_texts']]
     job_id = raw['job_id']
@@ -242,19 +250,25 @@ def parse_job_record(raw: RawJobRecord) -> JobRecord:
         place=texts[2] if len(texts) > 2 else '',
         company_img_link=raw['card_img'],
         link=_job_link(job_id),
-        promoted=_PROMOTED in texts[3:],
+        promoted=_is_promoted(texts[3:]),
         benefits=_benefits(texts[3:]),
     )
 
 
-def _top_line(texts: list[str]) -> list[str]:
-    for text in texts:
-        segments = [segment for segment in (_clean(part) for part in text.split('·')) if segment]
+def _split_segments(text: str) -> list[str]:
+    return [segment for segment in (_clean(part) for part in text.split('·')) if segment]
+
+
+def _top_and_status_lines(texts: list[str]) -> tuple[list[str], list[str]]:
+    """The segments of the top line and of the first non-blank text after it, [] when absent"""
+    for index, text in enumerate(texts):
+        segments = _split_segments(text)
         if any(
             _DATE_SEGMENT.search(segment) or clean_applicant_count(segment) for segment in segments
         ):
-            return segments
-    return []
+            status_line = next((following for following in texts[index + 1 :] if following), '')
+            return segments, _split_segments(status_line)
+    return [], []
 
 
 def _is_bare_origin(href: str) -> bool:
@@ -352,7 +366,7 @@ def parse_job_details(raw: RawJobDetails, now: datetime) -> JobDetails:
     texts = [_clean(text) for text in raw['top_texts']]
     title = texts[1] if len(texts) > 1 else ''
 
-    segments = _top_line(texts)
+    segments, status_segments = _top_and_status_lines(texts)
     date_text = next((segment for segment in segments if _DATE_SEGMENT.search(segment)), '')
     applicant_count = next(
         (count for count in (clean_applicant_count(segment) for segment in segments) if count), ''
@@ -388,6 +402,7 @@ def parse_job_details(raw: RawJobDetails, now: datetime) -> JobDetails:
         description_html=_EXPAND_TOGGLE_HTML.sub(
             '', _ABOUT_HEADING_HTML.sub('', raw['description_html'], count=1)
         ).strip(),
+        promoted=_is_promoted(status_segments),
     )
 
 

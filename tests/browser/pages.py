@@ -75,6 +75,13 @@ SIGNED_OUT = (
     'method="post" hidden><input type="hidden" name="loginCsrfParam"></form></main>'
 )
 
+
+def _without_marker(job: RawJobDetails) -> RawJobDetails:
+    """The details of a job whose status line does not say it is promoted"""
+    texts = [text.replace('Promoted by hirer · ', '') for text in job['top_texts']]
+    return {**job, 'top_texts': texts}
+
+
 JOBS: dict[str, RawJobDetails] = {
     '4438239210': {
         **REPOSTED,
@@ -88,7 +95,9 @@ JOBS: dict[str, RawJobDetails] = {
         **FRESH,
         'button_labels': ['More options', 'Easy Apply to this job', 'Save the job'],
     },
-    '4493630969': details('4493630969', 'Italy · 1 year ago · Over 100 people clicked apply'),
+    '4493630969': _without_marker(
+        details('4493630969', 'Italy · 1 year ago · Over 100 people clicked apply')
+    ),
 }
 
 # Jobs whose apply control is a server-action button: a click asks NAVIGATION_PATH where to go
@@ -124,6 +133,12 @@ CARDS: list[RawJobRecord] = [
     EASY_APPLY_PROMOTED,
     ORGANIC,
     *(_organic(str(4500000000 + index)) for index in range(22)),
+]
+
+# The same page, with no card saying its job is promoted
+UNMARKED_CARDS: list[RawJobRecord] = [
+    {**card, 'card_texts': [text for text in card['card_texts'] if text != 'Promoted']}
+    for card in CARDS
 ]
 
 DETAILS_PATH = '/fake/details/'
@@ -426,6 +441,7 @@ def search(
     ignored_clicks: int = 0,
     corrupt_clear: bool = False,
     key_prefix: str = JOB_CARD_KEY_PREFIX,
+    cards: list[RawJobRecord] = CARDS,
 ) -> tuple[str, str]:
     """
     The parts a page of results streams in: the first card comes with the page, the others later
@@ -434,6 +450,7 @@ def search(
     :param corrupt_clear: bool whether the first Backspace in the picker's textbox deletes one
         character only
     :param key_prefix: str prefix of each job card's componentkey
+    :param cards: list[RawJobRecord] the cards of the page
     """
     applied = LOCATIONS.get(geo_id or ACCOUNT_GEO_ID, LOCATIONS[ACCOUNT_GEO_ID])
     picker = {
@@ -449,8 +466,8 @@ def search(
         f'<script>{STREAM_DETAILS}{OPEN_CARDS}</script>'
         f'<script>const PICKER = {config};{LOCATION_PICKER}</script>'
         '<div componentkey="SearchResultsMainContent" data-testid="lazy-column">'
-        + _cards(CARDS[:1], key_prefix),
-        _cards(CARDS[1:], key_prefix) + '</div>',
+        + _cards(cards[:1], key_prefix),
+        _cards(cards[1:], key_prefix) + '</div>',
     )
 
 
