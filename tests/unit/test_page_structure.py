@@ -43,7 +43,8 @@ class StructurePage(FakePage):
     - 'card-timeout': its card never renders
     - 'missing': its card leaves the list
     - 'raise': reading its card fails
-    - 'promoted': it is promoted
+    - 'promoted': its card says it is promoted
+    - 'panel-promoted': only its details say it is promoted
     - 'details-timeout': its details never render
     - 'throttled': its details never render, and LinkedIn refuses a request each time they
       are asked for
@@ -127,7 +128,10 @@ class StructurePage(FakePage):
                 self.context.cookie_jar.clear()
             if 'li_at' not in self.context.cookie_jar:
                 return self.no_details()
-        return super().read_details(job_id)
+        details = super().read_details(job_id)
+        if behaviour == 'panel-promoted':
+            details['top_texts'].append('Promoted by hirer · Responses managed off LinkedIn')
+        return details
 
     @staticmethod
     def no_details() -> RawJobDetails:
@@ -257,6 +261,18 @@ def test_a_processed_job_ends_the_streak(monkeypatch: pytest.MonkeyPatch) -> Non
     assert search.metrics[0].failed == 8
 
 
+def test_a_job_skipped_on_its_details_ends_the_streak(monkeypatch: pytest.MonkeyPatch) -> None:
+    before, after = _ids('100', 4), _ids('200', 4)
+    jobs = dict.fromkeys(before + after, 'details-timeout') | {'1': 'panel-promoted'}
+    search = Search(monkeypatch, StructurePage([[*before, '1', *after]], jobs))
+
+    search.run()
+
+    assert search.events[-1] is Events.END
+    assert search.metrics[0].skipped == 1
+    assert search.metrics[0].failed == 8
+
+
 def test_jobs_failing_while_linkedin_refuses_requests_do_not_add_to_the_streak(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -282,6 +298,20 @@ def test_a_lost_session_neither_adds_to_the_streak_nor_survives_its_recovery(
 
     assert search.events[-1] is Events.END
     assert search.events.count(Events.DATA) == 1
+
+
+@pytest.mark.parametrize('promoted', ['promoted', 'panel-promoted'])
+def test_a_job_skipped_before_the_session_was_lost_is_counted_once(
+    monkeypatch: pytest.MonkeyPatch, promoted: str
+) -> None:
+    page = StructurePage([['1', '2']], {'1': promoted, '2': 'lost-once'})
+    search = Search(monkeypatch, page, limit=1)
+
+    search.run()
+
+    assert page.lost == {'2'}
+    assert search.events.count(Events.DATA) == 1
+    assert [metrics.skipped for metrics in search.metrics] == [1]
 
 
 # --- a page of cards whose ids cannot be read ------------------------------

@@ -445,9 +445,9 @@ class Failure(TypedDict):
     error: str
 
 
-# How one job of the results list ended: delivered, passed over without failing, failed, or
-# failed on a session LinkedIn has since cleared
-JobOutcome = Literal['processed', 'ignored', 'failed', 'session-lost']
+# How one job of the results list ended: delivered, skipped on what its details say, passed over
+# before its details were asked for, failed, or failed on a session LinkedIn has since cleared
+JobOutcome = Literal['processed', 'skipped', 'ignored', 'failed', 'session-lost']
 
 
 class ApplyLinkFound(TypedDict):
@@ -484,9 +484,9 @@ class ResourceReading(NamedTuple):
 
 
 class RunProgress:
-    """How far one search of one location has got: its limit, the jobs it has delivered, the
-    session recoveries it has left and the jobs that have failed in a row. Each run creates its
-    own."""
+    """How far one search of one location has got: its limit, the jobs it has delivered or
+    skipped, the session recoveries it has left and the jobs that have failed in a row. Each run
+    creates its own."""
 
     __slots__ = (
         'failure_streak',
@@ -504,8 +504,9 @@ class RunProgress:
         self.limit = limit
         self.is_unlimited = limit == 0
         # A page is re-opened whenever the session has to be rebuilt part way through it, so
-        # the jobs already delivered are remembered for the whole location rather than per
-        # page. It also covers LinkedIn re-rendering a card it has already shown.
+        # the jobs already delivered or skipped as promoted are remembered for the whole
+        # location rather than per page. It also covers LinkedIn re-rendering a card it has
+        # already shown. The limit counts delivered jobs only, so it is never read from here.
         self.processed_ids: set[str] = set()
         # Every id of the pages already scraped, delivered or not: a skipped or failed job
         # repeated on the next page is no new result either.
@@ -2343,7 +2344,8 @@ class AuthenticatedStrategy:
         :param job_id: str
         :param job_index: int position of the job on its page
         :param metrics: EventMetrics counts of this location, updated in place
-        :param processed_ids: set[str] ids delivered for this location, updated in place
+        :param processed_ids: set[str] ids delivered or skipped for this location, updated in
+            place
         :return: JobOutcome 'session-lost' when the job failed on a session LinkedIn has cleared
         """
 
@@ -2377,6 +2379,7 @@ class AuthenticatedStrategy:
             if query.options.skip_promoted_jobs and job.promoted:
                 info(tag, 'Skipped because promoted')
                 metrics.skipped += 1
+                processed_ids.add(job_id)
                 return 'ignored'
 
             # Opening the card loads its detail panel, which is what LinkedIn fetches
@@ -2399,6 +2402,14 @@ class AuthenticatedStrategy:
                 return await AuthenticatedStrategy._failed_outcome(page)
 
             details = parse_job_details(raw_details, datetime.now())
+
+            # The panel can say a job is promoted when its card does not
+            if query.options.skip_promoted_jobs and details.promoted:
+                info(tag, 'Skipped because promoted')
+                metrics.skipped += 1
+                processed_ids.add(job_id)
+                return 'skipped'
+
             data = job.event_data(
                 query=query.query, location=location, job_index=job_index, details=details
             )._replace(resolved_location=resolved_location)
@@ -2584,7 +2595,8 @@ class AuthenticatedStrategy:
             observed = await self._observe_resources(page, job_tag, throttled_resources)
             throttled_resources = observed.reading
 
-            if outcome == 'processed':
+            # A skipped job had its details served, as a delivered one did
+            if outcome in ('processed', 'skipped'):
                 progress.reset_failures()
             elif outcome == 'session-lost':
                 session_lost = True

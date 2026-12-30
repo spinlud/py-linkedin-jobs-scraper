@@ -16,6 +16,7 @@ from linkedin_jobs_scraper.linkedin_scraper import LinkedinScraper
 from linkedin_jobs_scraper.query import Query, QueryOptions
 from linkedin_jobs_scraper.strategies import authenticated_strategy
 from linkedin_jobs_scraper.utils.browser import Error
+from linkedin_jobs_scraper.utils.job_record import JobDetails, RawJobDetails
 from linkedin_jobs_scraper.utils.location_picker import (
     READ_CONTROL_TEXT_SCRIPT,
     LocationCache,
@@ -45,6 +46,8 @@ class ResultsBrowser(FakePage):
         # What the header over the results reads, when it is not the default
         self.total_text: str | None = None
         self.promoted: set[str] = set()
+        # Jobs promoted on their detail panel only
+        self.panel_promoted: set[str] = set()
 
     def navigate(self, url: str) -> None:
         super().navigate(url)
@@ -91,6 +94,12 @@ class ResultsBrowser(FakePage):
             return self.card_states.get(arg.split('-ref-')[1].rstrip('"]'), 'rendered')
         return super().answer(script, arg)
 
+    def read_details(self, job_id: str) -> RawJobDetails:
+        details = super().read_details(job_id)
+        if job_id in self.panel_promoted:
+            details['top_texts'].append('Promoted by hirer · Responses managed off LinkedIn')
+        return details
+
 
 def _search(
     monkeypatch: pytest.MonkeyPatch,
@@ -99,9 +108,10 @@ def _search(
     location: str = '1',
     page_offset: int = 0,
     skip_promoted_jobs: bool = False,
+    apply_link: bool = False,
 ) -> list[Event]:
     """The events of a search, in order: the id of each job, and the counts of the metrics as
-    (processed, failed, missed)."""
+    (processed, failed, missed), followed by the skipped count when there is one."""
     monkeypatch.setattr(Config, 'LI_AT_COOKIE', 'session-value')
     monkeypatch.setattr(scraper_module, 'open_browser', fake_browser(browser))
     install_fake_clock(monkeypatch)
@@ -112,6 +122,8 @@ def _search(
 
     def on_metrics(metrics: EventMetrics) -> None:
         events.append(('metrics', (metrics.processed, metrics.failed, metrics.missed)))
+        if metrics.skipped:
+            events.append(('skipped', metrics.skipped))
 
     scraper = LinkedinScraper()
     scraper.on(Events.BEGIN, on_begin)
@@ -125,6 +137,7 @@ def _search(
         limit=limit,
         page_offset=page_offset,
         skip_promoted_jobs=skip_promoted_jobs,
+        apply_link=apply_link,
     )
     scraper.run(Query(query='engineer', options=options))
     return events
@@ -242,6 +255,60 @@ def test_a_search_of_one_promoted_result_skipped_opens_no_other_page(
 
     assert _data(_search(monkeypatch, browser, limit=2, skip_promoted_jobs=True)) == []
     assert browser.opened == [0]
+
+
+def test_jobs_promoted_on_their_panel_are_skipped_and_do_not_use_up_the_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The second page repeats a job skipped on the first
+    browser = ResultsBrowser(['1', '2', '3'], ['2', '4', '5'])
+    browser.panel_promoted |= {'1', '2'}
+
+    assert _search(monkeypatch, browser, limit=2, skip_promoted_jobs=True) == [
+        ('begin', 'Italy'),
+        ('data', '3'),
+        ('metrics', (1, 0, 0)),
+        ('skipped', 2),
+        ('data', '4'),
+        ('metrics', (2, 0, 0)),
+        ('skipped', 2),
+        ('end', None),
+    ]
+
+
+def test_a_job_promoted_on_its_panel_is_delivered_when_promoted_jobs_are_not_skipped(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    browser = ResultsBrowser(['1', '2'])
+    browser.panel_promoted.add('1')
+
+    assert _search(monkeypatch, browser, limit=1) == [
+        ('begin', 'Italy'),
+        ('data', '1'),
+        ('metrics', (1, 0, 0)),
+        ('end', None),
+    ]
+
+
+def test_the_apply_link_of_a_job_skipped_on_its_panel_is_not_resolved(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    resolved: list[str] = []
+
+    async def resolve(_tag: str, _page: object, details: JobDetails) -> str:
+        resolved.append(details.job_id)
+        return ''
+
+    monkeypatch.setattr(
+        authenticated_strategy.AuthenticatedStrategy, '_resolve_apply_link', resolve
+    )
+    browser = ResultsBrowser(['1', '2'])
+    browser.panel_promoted.add('1')
+
+    events = _search(monkeypatch, browser, limit=1, skip_promoted_jobs=True, apply_link=True)
+
+    assert _data(events) == ['2']
+    assert resolved == ['2']
 
 
 def test_a_search_whose_exact_total_fits_its_first_page_opens_no_other(

@@ -9,6 +9,7 @@ from linkedin_jobs_scraper.events import EventBegin, EventData, Events
 from linkedin_jobs_scraper.filters import OnSiteOrRemoteFilters, TimeFilters, TypeFilters
 from linkedin_jobs_scraper.query import Query, QueryFilters, QueryOptions
 
+from . import pages
 from .events import record_events
 from .fake_linkedin import FakeLinkedin
 
@@ -136,6 +137,37 @@ def test_a_search_skips_promoted_jobs_and_slows_down_when_refused(linkedin: Fake
         '/jobs/search-results/?keywords=engineer&geoId=103350119&f_TPR=r86400'
         '&f_SAL=f_SA_id_225001%3A272001%2C1621001%24f_SA_id_226001%3A272015&start=0',
         '/fake/details/4493630969',
+        '/fake/details/4493630969',
+    ]
+
+
+def test_a_search_skips_jobs_only_their_panel_says_are_promoted(linkedin: FakeLinkedin) -> None:
+    linkedin.search = pages.search(cards=pages.UNMARKED_CARDS)
+    scraper = LinkedinScraper(slow_mo=0.2)
+    events = record_events(scraper)
+
+    options = QueryOptions(locations=['103350119'], limit=1, skip_promoted_jobs=True)
+    scraper.run(Query(query='engineer', options=options))
+
+    metrics = {
+        'processed': 1,
+        'failed': 0,
+        'missed': 0,
+        'skipped': 2,
+        'throttled': 0,
+        'pace': 0.2,
+    }
+    assert events == [
+        (Events.BEGIN, BEGIN),
+        (Events.DATA, ORGANIC),
+        (Events.METRICS, metrics),
+        (Events.END, None),
+    ]
+    assert linkedin.requested == [
+        '/',
+        '/jobs/search-results/?keywords=engineer&geoId=103350119&start=0',
+        '/fake/details/4438239210',
+        '/fake/details/4492629290',
         '/fake/details/4493630969',
     ]
 
