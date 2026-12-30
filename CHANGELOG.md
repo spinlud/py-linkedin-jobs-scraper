@@ -3,6 +3,22 @@
 Notable releases of `linkedin-jobs-scraper` are recorded here, in the format of
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [10.2.0] - 2026-12-30
+
+### Added
+
+- `EventData` has ten new fields, on a search and on a single job: `is_verified`, `is_promoted`,
+  `is_actively_reviewing`, `is_early_applicant`, `company_industry`, `company_followers`,
+  `company_linkedin_members`, `company_description`, `job_post_benefits` and `hiring_team`. The
+  signals only a search result card can deny are `None` (unknown) on a single job. `benefits` is
+  unchanged.
+- `HiringTeamMember` (from `linkedin_jobs_scraper.events`), the items of `hiring_team`: `name`,
+  `headline`, `profile_link`, `connection_degree` and `role`.
+
+  **Privacy:** `hiring_team` names real people and links to their profiles, and the CLI's `json`,
+  `jsonl` and `csv` output includes it by default. Pass `--fields` without `hiring_team` to leave
+  it out.
+
 ## [10.1.3] - 2026-12-30
 
 ### Fixed
