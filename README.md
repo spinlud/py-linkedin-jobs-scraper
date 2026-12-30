@@ -3,7 +3,7 @@
 
 * 🔑 **Session management**: long running session with auto recovery
 * 🐢 **Adaptive rate limiting**: auto adjust scraping speed to avoid rate limiting
-* 📄 **Fields parser**: `job_id`, `link`, `apply_link`, `title`, `company`, `company_link`, `company_employee_count`, `company_img_link`, `place`, `description`, `description_html`, `date`, `date_text`, `insights`, `salary`, `is_easy_apply`, `applicant_count`, `benefits`, `reposted`
+* 📄 **Fields parser**: `job_id`, `link`, `apply_link`, `title`, `company`, `company_link`, `company_employee_count`, `company_img_link`, `place`, `description`, `description_html`, `date`, `date_text`, `insights`, `salary`, `is_easy_apply`, `applicant_count`, `benefits`, `reposted`, `is_verified`, `is_promoted`, `is_actively_reviewing`, `is_early_applicant`, `company_industry`, `company_followers`, `company_linkedin_members`, `company_description`, `job_post_benefits`, `hiring_team`
 * 🔍 **Filters**: date posted, employment type, experience level, workplace type, Easy Apply, under 10 applicants, verified, company
 * 📡 **Events hooks**: data, metrics, errors
 * 🚀 **Headless support**: can run in background
@@ -183,6 +183,24 @@ In the `table` format on a TTY, URL fields are rendered as clickable terminal hy
 columns show a compact label (host and last path segment) while clicking opens the full URL.
 Structured formats (`jsonl`/`json`/`csv`) always carry the full, unmodified URLs.
 
+`hiring_team` holds people, so each format lays it out its own way:
+
+* `json`, `jsonl`: an array of objects with the fields of `HiringTeamMember`, `[]` when empty.
+* `csv`: the same array as a JSON string in one cell, `[]` when empty. Other lists are joined by `|`.
+* `table`: not among the default columns; ask for it with `--fields` or `--all-fields`. Columns show
+  `Name (role)`, or `Name` alone when LinkedIn shows no role; `--vertical` puts each member on a line
+  with their headline, connection degree and profile link.
+
+An unknown (`None`) value is `null` in `json` and `jsonl`, and empty in `csv` and `table`.
+
+> **Privacy:** `json`, `jsonl` and `csv` emit every field by default, `hiring_team` included, so the
+> output names real people and links to their profiles. To leave them out, pass `--fields` with the
+> fields you want and without `hiring_team`:
+>
+> ```shell script
+> lijs jobs "software engineer" --fields job_id,title,company,place,link -f jsonl
+> ```
+
 In the `table` format on a TTY, cell values are colour-coded per column (`title`, `company`,
 `place`, `date`, `link`) to make rows easier to scan; `--no-color` (or the `NO_COLOR` environment
 variable) disables it.
@@ -348,7 +366,27 @@ Alongside the core fields, each `EventData` also carries:
 * `benefits`: the benefit names on the search result card's benefits pill (e.g. `['Medical', 'Vision', 'Dental']`). A `+N benefit(s)` remainder is dropped and a count-only pill (`'9 benefits'`) gives `[]`, so the list may be incomplete. Always `[]` for a single job, which has no card.
 * `reposted`: `True` when the top line marks the listing as reposted.
 * `company_link`, `company_employee_count`: the company's LinkedIn page and its size (e.g. `'201-500 employees'`) from the "About the company" section.
+* `is_verified`: `True` when LinkedIn marks the listing as a verified job.
+* `is_promoted`: `True` when LinkedIn marks the listing as promoted.
+* `is_actively_reviewing`: `True` when LinkedIn shows "Actively reviewing applicants". A search gives `False` when neither the card nor the detail panel shows it; a single job gives `None` (unknown), since its page may show another status in that place.
+* `is_early_applicant`: whether the search result card shows "Be an early applicant". Always `None` (unknown) for a single job, which has no card.
+* `company_industry`, `company_followers`, `company_linkedin_members`: the industry (e.g. `'Software Development'`), the followers (e.g. `'12,345 followers'`) and the members who work there (e.g. `'310 on LinkedIn'`) from the "About the company" section, in LinkedIn's own wording. Each is `''` when not shown.
+* `company_description`: the company's text from the same section, otherwise `''`.
+* `job_post_benefits`: the names under "Benefits found in job post" in the "About the job" section (e.g. `['Medical insurance', '401(k)']`), otherwise `[]`. Both a search and a single job fill it. It is not `benefits`, which comes from the search result card and may name the same benefits differently.
+* `hiring_team`: the people under "Meet the hiring team", as a list of `HiringTeamMember` (see below). It is `[]` when the job shows none, and also when that section did not load in time, in which case a warning is logged.
 * `job_index`: the job's 0-based position within its result page, not a counter across the run. It restarts on each page and has gaps where jobs are skipped or fail. Always `-1` for a single job.
+
+`HiringTeamMember`, a `NamedTuple` importable from `linkedin_jobs_scraper.events`, has these string
+fields, each `''` when LinkedIn does not show it:
+
+* `name`: the person's name.
+* `headline`: the headline of their profile.
+* `profile_link`: the url of their profile, without query parameters. The scraper never opens it.
+* `connection_degree`: how the signed-in account is connected to them (e.g. `'2nd'`, `'3rd+'`).
+* `role`: their role in the hiring, when LinkedIn states one. It is often `''`.
+
+These are real, named individuals: store and share `hiring_team` with that in mind. The CLI
+[writes it by default](#output) in its structured formats.
 
 `date` is an ISO `YYYY-MM-DD` string approximated from `date_text` at the precision it gives
 (minutes and hours resolve to today; weeks, months and years are approximated at 7, 30 and 365
@@ -403,8 +441,9 @@ scraper.scrape_job('4455383771', apply_link=True)
 ```
 
 The single-job path opens the job's `/jobs/view/<id>/` page and reads the same detail sections a
-search does, so it fills the same fields with one exception: `benefits` is always `[]`, since it
-comes from the search result card. `place` is the top line's full place (e.g. `'Milan, Lombardy,
+search does, so it fills the same fields except for what only the search result card shows:
+`benefits` is always `[]` (`job_post_benefits` is filled), `is_early_applicant` is always `None`, and
+`is_actively_reviewing` is `True` or `None`, never `False`. `place` is the top line's full place (e.g. `'Milan, Lombardy,
 Italy'`) rather than the card's shorter one. `query`, `location`, `resolved_location` are empty and `job_index` is `-1`,
 as there is no search context.
 
