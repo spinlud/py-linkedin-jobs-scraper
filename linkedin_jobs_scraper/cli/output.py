@@ -68,6 +68,10 @@ INDEX_COLUMN_WIDTH = max(len(INDEX_HEADER), 5)
 # Fields whose values are URLs, rendered as clickable terminal hyperlinks in the table.
 HYPERLINK_FIELDS = ('link', 'apply_link', 'company_link', 'company_img_link')
 
+# The one field holding people rather than plain strings, so each format lays it out itself.
+_HIRING_TEAM_FIELD = 'hiring_team'
+_MEMBER_DETAIL_SEPARATOR = ' · '
+
 ANSI_LINK = '\x1b[36m'
 
 # Curated colours for the fields that carry the most meaning at a glance.
@@ -110,6 +114,8 @@ def _build_field_colors() -> dict[str, str]:
 FIELD_COLORS = _build_field_colors()
 
 _WHITESPACE_RE = re.compile(r'\s+')
+# C0, DEL and C1: the characters a terminal may act on instead of printing.
+_CONTROL_CHARACTERS_RE = re.compile(r'[\x00-\x1f\x7f-\x9f]')
 
 
 class OutputConfigError(ValueError):
@@ -124,17 +130,22 @@ def _collapse_whitespace(value: str) -> str:
 def _prepare_value(value: object, raw: bool) -> object:
     """Return a value ready for serialization, collapsing whitespace unless raw is set.
 
-    Strings are collapsed; lists have each element stringified and collapsed; every other
-    type is returned unchanged so the serializer handles it.
+    Strings are collapsed; lists have each element stringified and collapsed, except named
+    tuples, which become dicts with their strings collapsed; every other type is returned
+    unchanged so the serializer handles it.
     """
     if isinstance(value, str):
         return value if raw else _collapse_whitespace(value)
     if isinstance(value, list):
-        items = [str(item) for item in value]
-        if not raw:
-            items = [_collapse_whitespace(item) for item in items]
-        return items
+        return [_prepare_item(item, raw) for item in value]
     return value
+
+
+def _prepare_item(item: object, raw: bool) -> object:
+    """Prepare one element of a list, as _prepare_value describes."""
+    if isinstance(item, tuple) and hasattr(item, '_asdict'):
+        return {name: _prepare_value(value, raw) for name, value in item._asdict().items()}
+    return _prepare_value(str(item), raw)
 
 
 def resolve_format(config: CliConfig) -> str:
@@ -315,7 +326,10 @@ class JsonWriter(_FileBackedWriter):
 
 
 class CsvWriter(_FileBackedWriter):
-    """Comma-delimited rows with a header, list values joined by a pipe."""
+    """Comma-delimited rows with a header, list values joined by a pipe.
+
+    The hiring team is a JSON array instead, '[]' when empty, so every cell of it parses.
+    """
 
     def __init__(
         self, fields: list[str], raw: bool, out_path: str | None, spinner: Spinner
@@ -335,7 +349,9 @@ class CsvWriter(_FileBackedWriter):
         row: list[object] = []
         for name in self._fields:
             value = record[name]
-            if isinstance(value, list):
+            if name == _HIRING_TEAM_FIELD:
+                row.append(json.dumps(value, ensure_ascii=False, separators=(',', ':')))
+            elif isinstance(value, list):
                 row.append(STRUCTURED_LIST_SEPARATOR.join(value))
             elif value is None:
                 row.append('')
@@ -349,10 +365,23 @@ class CsvWriter(_FileBackedWriter):
         self._close()
 
 
+def _strip_control_characters(member: dict[str, str]) -> dict[str, str]:
+    """Drop from a hiring team member what could restyle the terminal or break out of a
+    hyperlink, as people write these strings themselves."""
+    return {name: _CONTROL_CHARACTERS_RE.sub('', value) for name, value in member.items()}
+
+
+def _member_label(member: dict[str, str]) -> str:
+    """Render a hiring team member as 'Name (role)', or by whichever of the two is known."""
+    role = f'({member["role"]})' if member['role'] else ''
+    return ' '.join(part for part in (member['name'], role) if part)
+
+
 def _stringify_cell(value: object) -> str:
     """Render a prepared value as a single human-readable string for table output."""
     if isinstance(value, list):
-        return TABLE_LIST_SEPARATOR.join(value)
+        labels = [_member_label(item) if isinstance(item, dict) else item for item in value]
+        return TABLE_LIST_SEPARATOR.join(labels)
     if value is None:
         return ''
     return str(value)
@@ -384,7 +413,11 @@ class TableWriter(Writer):
 
     def _prepared(self, data: EventData) -> dict[str, object]:
         source = data._asdict()
-        return {name: _prepare_value(source[name], self._raw) for name in self._fields}
+        record = {name: _prepare_value(source[name], self._raw) for name in self._fields}
+        team = record.get(_HIRING_TEAM_FIELD)
+        if isinstance(team, list):
+            record[_HIRING_TEAM_FIELD] = [_strip_control_characters(member) for member in team]
+        return record
 
     def _decorate(self, text: str) -> str:
         if self._use_color:
@@ -501,6 +534,23 @@ class TableWriter(Writer):
         with self._spinner.pause():
             print(TABLE_COLUMN_SEPARATOR.join(cells), flush=True)
 
+    def _vertical_link(self, url: str) -> str:
+        rendered = self._link_style(url)
+        return _hyperlink(url, rendered) if self._use_hyperlinks else rendered
+
+    def _vertical_text(self, name: str, text: str) -> str:
+        if self._use_color and name in FIELD_COLORS and text:
+            return f'{FIELD_COLORS[name]}{text}{ANSI_RESET}'
+        return text
+
+    def _vertical_member(self, member: dict[str, str]) -> str:
+        """Render every known detail of a hiring team member on one line."""
+        texts = [_member_label(member), member['headline'], member['connection_degree']]
+        parts = [self._vertical_text(_HIRING_TEAM_FIELD, text) for text in texts if text]
+        if member['profile_link']:
+            parts.append(self._vertical_link(member['profile_link']))
+        return _MEMBER_DETAIL_SEPARATOR.join(parts)
+
     def _write_vertical(self, record: dict[str, object]) -> None:
         key_width = max(len(name) for name in self._fields)
         with self._spinner.pause():
@@ -508,15 +558,16 @@ class TableWriter(Writer):
                 print(flush=True)
             print(self._decorate(f'── Job {self._record_index} ──'), flush=True)
             for name in self._fields:
-                value = _stringify_cell(record[name])
-                if name in HYPERLINK_FIELDS and value:
-                    rendered = self._link_style(value)
-                    if self._use_hyperlinks:
-                        rendered = _hyperlink(value, rendered)
-                elif self._use_color and name in FIELD_COLORS and value:
-                    rendered = f'{FIELD_COLORS[name]}{value}{ANSI_RESET}'
+                value = record[name]
+                text = _stringify_cell(value)
+                if name == _HIRING_TEAM_FIELD and isinstance(value, list):
+                    # One member per line, aligned under the first.
+                    line_break = '\n' + ' ' * (key_width + 2)
+                    rendered = line_break.join(self._vertical_member(member) for member in value)
+                elif name in HYPERLINK_FIELDS and text:
+                    rendered = self._vertical_link(text)
                 else:
-                    rendered = value
+                    rendered = self._vertical_text(name, text)
                 print(f'{name.ljust(key_width)}: {rendered}', flush=True)
         self._section_job_count += 1
 
