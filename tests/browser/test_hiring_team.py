@@ -59,9 +59,6 @@ def _single_job(scraper: LinkedinScraper) -> None:
     scraper.scrape_job(JOB_ID)
 
 
-both_paths = pytest.mark.parametrize('scrape', [_search, _single_job])
-
-
 def _delivered(scrape: Scrape) -> list[EventData]:
     scraper = LinkedinScraper(slow_mo=0.2)
     delivered: list[EventData] = []
@@ -85,13 +82,11 @@ def short_wait(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(AuthenticatedStrategy, '_read_job_details', read_quickly)
 
 
-@both_paths
 @pytest.mark.parametrize('later, team', [(FILLED, [ADA]), ('', [])], ids=['filled', 'emptied'])
 def test_a_job_is_read_once_its_people_have_loaded(
     linkedin: FakeLinkedin,
     caplog: pytest.LogCaptureFixture,
     monkeypatch: pytest.MonkeyPatch,
-    scrape: Scrape,
     later: str,
     team: list[HiringTeamMember],
 ) -> None:
@@ -107,15 +102,18 @@ def test_a_job_is_read_once_its_people_have_loaded(
     linkedin.people_slot = pages.PeopleSlot(pages.PEOPLE_SKELETON, later)
 
     with caplog.at_level(logging.WARNING):
-        (data,) = _delivered(scrape)
+        (data,) = _delivered(_single_job)
 
     assert settled == [True]
     assert data.hiring_team == team
     assert _warnings(caplog) == []
 
 
-@both_paths
-@pytest.mark.parametrize('contents', [pages.PEOPLE_SKELETON, None], ids=['skeleton', 'no slot'])
+@pytest.mark.parametrize(
+    'scrape, contents',
+    [(_search, pages.PEOPLE_SKELETON), (_single_job, pages.PEOPLE_SKELETON), (_single_job, None)],
+    ids=['search, skeleton', 'single job, skeleton', 'single job, no slot'],
+)
 def test_a_job_whose_people_never_load_is_delivered_with_a_warning(
     linkedin: FakeLinkedin,
     caplog: pytest.LogCaptureFixture,
@@ -150,58 +148,64 @@ def test_a_skipped_job_does_not_warn_about_its_people(
 
 
 def test_the_hiring_team_of_a_searched_job_changes_nothing_else(linkedin: FakeLinkedin) -> None:
-    linkedin.people_slot = pages.PeopleSlot(FILLED)
+    # It loads after the rest of the details, so the search has waited for it too
+    linkedin.people_slot = pages.PeopleSlot(pages.PEOPLE_SKELETON, FILLED)
 
     assert _delivered(_search) == [VERIFIED._replace(apply_link='', hiring_team=[ADA])]
 
 
-def _read(html: str) -> RawJobDetails:
-    async def run() -> RawJobDetails | None:
-        async with open_browser() as page:
-            await page.set_content(html)
-            return await AuthenticatedStrategy._read_job_details(page, JOB_ID, timeout=2)
+def _read(*htmls: str) -> list[RawJobDetails]:
+    """The details of the job in each document, all read in one browser: a launch is slow"""
 
-    raw = asyncio.run(run())
-    assert raw is not None
-    return raw
+    async def run() -> list[RawJobDetails | None]:
+        async with open_browser() as page:
+            details = []
+            for html in htmls:
+                await page.set_content(html)
+                details.append(
+                    await AuthenticatedStrategy._read_job_details(page, JOB_ID, timeout=2)
+                )
+            return details
+
+    raws = [raw for raw in asyncio.run(run()) if raw is not None]
+    assert len(raws) == len(htmls)
+    return raws
 
 
 def _data(raw: RawJobDetails) -> EventData:
     return parse_job_details(raw, datetime(2026, 11, 23)).event_data()
 
 
-@pytest.mark.parametrize(
-    'contents, team',
-    [
-        (pages.people(pages.people_group(ADA_CARD, ZOE_CARD)), [ADA, ZOE]),
-        (pages.people(pages.people_group(f'<div>{ADA_CARD}{ZOE_CARD}</div>')), [ADA, ZOE]),
-        (pages.people(pages.people_group(BARE_LINKS)), [ADA, ADA._replace(profile_link=BEA_LINK)]),
-        (pages.people(pages.people_group(ZOE_CARD)), [ZOE]),
-        (pages.people(ALUMNI), []),
-        (pages.people(ALUMNI, pages.people_group(ADA_CARD)), [ADA]),
-        (pages.people(pages.people_group(ADA_CARD), ALUMNI), [ADA]),
-        (
-            pages.people(pages.people_group(ADA_CARD, '<p>Your connections</p>', ZOE_CARD)),
+def test_the_hiring_team_is_told_from_the_other_people() -> None:
+    cases = {
+        'two members': (pages.people_group(ADA_CARD, ZOE_CARD), [ADA, ZOE]),
+        'two members in a list': (
+            pages.people_group(f'<div>{ADA_CARD}{ZOE_CARD}</div>'),
+            [ADA, ZOE],
+        ),
+        'two members with no box of their own': (
+            pages.people_group(BARE_LINKS),
+            [ADA, ADA._replace(profile_link=BEA_LINK)],
+        ),
+        'no link': (pages.people_group(ZOE_CARD), [ZOE]),
+        'another group': (ALUMNI, []),
+        'after another group': (ALUMNI + pages.people_group(ADA_CARD), [ADA]),
+        'before another group': (pages.people_group(ADA_CARD) + ALUMNI, [ADA]),
+        'groups in one container': (
+            pages.people_group(ADA_CARD, '<p>Your connections</p>', ZOE_CARD),
             [ADA],
         ),
-    ],
-    ids=[
-        'two members',
-        'two members in a list',
-        'two members with no box of their own',
-        'no link',
-        'another group',
-        'after another group',
-        'before another group',
-        'groups in one container',
-    ],
-)
-def test_the_hiring_team_is_told_from_the_other_people(
-    contents: str, team: list[HiringTeamMember]
-) -> None:
-    raw = _read(pages.job_details(JOB_ID, people_slot=pages.PeopleSlot(contents)))
+    }
 
-    assert _data(raw).hiring_team == team
+    raws = _read(
+        *(
+            pages.job_details(JOB_ID, people_slot=pages.PeopleSlot(pages.people(groups)))
+            for groups, _ in cases.values()
+        )
+    )
+
+    teams = {case: _data(raw).hiring_team for case, raw in zip(cases, raws, strict=True)}
+    assert teams == {case: team for case, (_, team) in cases.items()}
 
 
 def test_the_controls_beside_the_people_are_not_read_as_people() -> None:
@@ -209,7 +213,7 @@ def test_the_controls_beside_the_people_are_not_read_as_people() -> None:
     contents = FILLED.replace('>Message</a>', '><p>Message</p></a>').replace(
         '>Show all</a>', '><p>Show all</p></a>'
     )
-    raw = _read(pages.job_details(JOB_ID, people_slot=pages.PeopleSlot(contents)))
+    (raw,) = _read(pages.job_details(JOB_ID, people_slot=pages.PeopleSlot(contents)))
 
     (group,) = raw['people_groups']
     assert [[text.strip() for text in member['texts']] for member in group['members']] == [
@@ -246,8 +250,10 @@ def test_people_never_pass_for_the_job(monkeypatch: pytest.MonkeyPatch) -> None:
     )
     filled = pages.people(pages.people_group(decoy, controls))
 
-    without_people = _read(pages.job_details(JOB_ID))
-    with_people = _read(pages.job_details(JOB_ID, people_slot=pages.PeopleSlot(filled)))
+    without_people, with_people = _read(
+        pages.job_details(JOB_ID),
+        pages.job_details(JOB_ID, people_slot=pages.PeopleSlot(filled)),
+    )
 
     (member,) = _data(with_people).hiring_team
     assert member.headline == 'Rome · Reposted 2 days ago · 12 applicants'

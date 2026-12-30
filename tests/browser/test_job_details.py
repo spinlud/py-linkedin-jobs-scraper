@@ -86,12 +86,17 @@ def test_the_company_is_read_from_the_section_keyed_by_the_job() -> None:
     assert details['company_texts'] == COMPANY_TEXTS
 
 
-def test_the_company_texts_leave_its_description_out() -> None:
+def test_the_texts_of_a_section_leave_its_description_out() -> None:
     details = _read_details_in(pages.job_details(SHOWN), SHOWN)
 
     assert details is not None
     assert details['company_texts'] == COMPANY_TEXTS
     assert details['company_description_text'] == f'{pages.COMPANY_BIO}… more'
+    assert details['about_texts'] == [
+        'About the job',
+        'Benefits found in job post',
+        'Commuter benefits, Disability insurance, 401(k)',
+    ]
 
 
 def test_a_short_company_description_has_no_toggle_to_leave_out() -> None:
@@ -104,17 +109,6 @@ def test_a_short_company_description_has_no_toggle_to_leave_out() -> None:
     assert details is not None
     assert details['company_texts'] == COMPANY_TEXTS
     assert details['company_description_text'] == pages.COMPANY_BIO
-
-
-def test_the_texts_of_the_posting_section_leave_the_posting_out() -> None:
-    details = _read_details_in(pages.job_details(SHOWN), SHOWN)
-
-    assert details is not None
-    assert details['about_texts'] == [
-        'About the job',
-        'Benefits found in job post',
-        'Commuter benefits, Disability insurance, 401(k)',
-    ]
 
 
 def test_the_image_labels_are_those_above_the_posting() -> None:
