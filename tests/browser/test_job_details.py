@@ -74,7 +74,8 @@ def test_the_company_is_read_from_its_section_whatever_its_key() -> None:
 
 def test_the_company_is_read_from_the_section_keyed_by_the_job() -> None:
     # A link to another company comes first, in a section of its own
-    other = '<div><h2>Similar companies</h2><a href="/company/other-co/"><p>Other Co</p></a></div>'
+    link = '<a href="https://www.linkedin.com/company/other-co/"><p>Other Co</p></a>'
+    other = f'<div><h2>Similar companies</h2>{link}</div>'
     section = f'<div componentkey="{pages.COMPANY_KEY.format(SHOWN)}">'
     html = pages.job_details(SHOWN)
     assert section in html
