@@ -255,6 +255,8 @@ class FakePage:
             'about_texts': [],
             'company_texts': ['Lexroom', '201-500 employees'],
             'company_description_text': '',
+            'people_settled': True,
+            'people_groups': [],
         }
 
 

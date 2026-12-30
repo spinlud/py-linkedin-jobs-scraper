@@ -148,6 +148,8 @@ class StructurePage(FakePage):
             'about_texts': [],
             'company_texts': [],
             'company_description_text': '',
+            'people_settled': True,
+            'people_groups': [],
         }
 
 

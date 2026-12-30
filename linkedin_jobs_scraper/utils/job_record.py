@@ -14,7 +14,7 @@ from datetime import datetime
 from typing import NamedTuple, TypedDict
 from urllib.parse import parse_qs, urlsplit
 
-from ..events import EventData
+from ..events import EventData, HiringTeamMember
 from .constants import JOBS_URL
 from .dates import parse_relative_date
 from .text import clean_applicant_count, normalize_spaces
@@ -48,9 +48,24 @@ class RawAnchor(TypedDict):
     label: str
 
 
+class RawPerson(TypedDict):
+    # innerText of every <p> of the person's card, in document order, the empty ones included:
+    # name, connection degree ("• 3rd+"), headline, then the role
+    texts: list[str]
+    # href of the profile, '' when absent
+    link: str
+
+
+class RawPeopleGroup(TypedDict):
+    # "Meet the hiring team"
+    heading: str
+    members: list[RawPerson]
+
+
 class RawJobDetails(TypedDict):
     """What the page script returns for the detail components of one job, the same on the
-    search-results panel and on the single job page."""
+    search-results panel and on the single job page. Nothing said to be above the "About the job"
+    component comes from the slot of the people one can reach out to."""
 
     job_id: str
     # innerText of every <p> above the "About the job" component, in document order: company,
@@ -62,7 +77,7 @@ class RawJobDetails(TypedDict):
     # aria-label of every button above the "About the job" component
     button_labels: list[str]
     # aria-label of every role="img" element above the "About the job" component: the company's
-    # logo, the job's "Verified job" marker, the badges of the profiles shown there
+    # logo, the job's "Verified job" marker
     image_labels: list[str]
     company_img: str
     # innerText and innerHTML of the posting's text box in the "About the job" component, its
@@ -75,6 +90,10 @@ class RawJobDetails(TypedDict):
     company_texts: list[str]
     # innerText of the company's text box, its expand toggle included; '' when it has no box
     company_description_text: str
+    # Whether the slot of the people one can reach out to was filled, or left empty; False while
+    # it loads or is absent
+    people_settled: bool
+    people_groups: list[RawPeopleGroup]
 
 
 class JobDetails(NamedTuple):
@@ -102,6 +121,7 @@ class JobDetails(NamedTuple):
     description: str
     description_html: str
     job_post_benefits: list[str]
+    hiring_team: list[HiringTeamMember]
     verified: bool
     promoted: bool
     actively_reviewing: bool
@@ -140,6 +160,7 @@ class JobDetails(NamedTuple):
             company_linkedin_members=self.company_linkedin_members,
             company_description=self.company_description,
             job_post_benefits=list(self.job_post_benefits),
+            hiring_team=list(self.hiring_team),
         )
 
 
@@ -178,6 +199,7 @@ class JobRecord(NamedTuple):
             is_actively_reviewing=self.actively_reviewing or bool(base.is_actively_reviewing),
             is_early_applicant=self.early_applicant,
             job_post_benefits=list(base.job_post_benefits),
+            hiring_team=list(base.hiring_team),
         )
 
 
@@ -250,6 +272,11 @@ _FOLLOWERS = re.compile(r'^\d\S* followers?$')
 _COMPANY_LINE_BULLET = '•'
 
 _BENEFITS_HEADING = 'Benefits found in job post'
+
+_HIRING_TEAM_HEADING = 'Meet the hiring team'
+_CONNECTION_DEGREE = re.compile(r'^•?\s*(?P<degree>(?:1st|2nd|3rd)\+?)$')
+# The badges of a profile, neither its headline nor its role
+_PROFILE_BADGES = frozenset({'Verified', 'Premium'})
 
 # Neither the component's own heading nor the text box's expand toggle is part of the posting
 _ABOUT_HEADING_TEXT = re.compile(r'^\s*About the job\s*')
@@ -440,6 +467,33 @@ def _job_post_benefits(texts: list[str]) -> list[str]:
     return [item for item in map(_clean, following[0].split(',')) if item] if following else []
 
 
+def _hiring_team_member(person: RawPerson) -> HiringTeamMember:
+    # The degree has a shape of its own; the headline and the role are told apart by position,
+    # so the empty texts between them count
+    texts = [text for text in map(_clean, person['texts']) if text not in _PROFILE_BADGES]
+    has_name = bool(texts) and not _CONNECTION_DEGREE.match(texts[0])
+    name = texts.pop(0) if has_name else ''
+    degree = _CONNECTION_DEGREE.match(texts[0]) if texts else None
+    headline, role, *_ = [*texts[1 if degree else 0 :], '', '']
+    link = urlsplit(person['link'])
+    return HiringTeamMember(
+        name=name,
+        headline=headline,
+        profile_link=f'{link.scheme}://{link.netloc}{link.path}' if person['link'] else '',
+        connection_degree=degree['degree'] if degree else '',
+        role=role,
+    )
+
+
+def _hiring_team(groups: list[RawPeopleGroup]) -> list[HiringTeamMember]:
+    return [
+        _hiring_team_member(person)
+        for group in groups
+        if _clean(group['heading']) == _HIRING_TEAM_HEADING
+        for person in group['members']
+    ]
+
+
 def parse_job_details(raw: RawJobDetails, now: datetime) -> JobDetails:
     job_id = raw['job_id']
     texts = [_clean(text) for text in raw['top_texts']]
@@ -488,6 +542,7 @@ def parse_job_details(raw: RawJobDetails, now: datetime) -> JobDetails:
             '', _ABOUT_HEADING_HTML.sub('', raw['description_html'], count=1)
         ).strip(),
         job_post_benefits=_job_post_benefits([_clean(text) for text in raw['about_texts']]),
+        hiring_team=_hiring_team(raw['people_groups']),
         verified=_VERIFIED_LABEL in raw['image_labels'],
         promoted=_is_promoted(status_segments),
         actively_reviewing=_ACTIVELY_REVIEWING in status_segments,

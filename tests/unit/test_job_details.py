@@ -10,12 +10,14 @@ from datetime import datetime
 
 import pytest
 
-from linkedin_jobs_scraper.events import EventData
+from linkedin_jobs_scraper.events import EventData, HiringTeamMember
 from linkedin_jobs_scraper.utils.job_record import (
     JobDetails,
     RawAnchor,
     RawJobDetails,
     RawJobRecord,
+    RawPeopleGroup,
+    RawPerson,
     parse_job_details,
     parse_job_record,
 )
@@ -90,6 +92,8 @@ def details(job_id: str, top_line: str) -> RawJobDetails:
             '330 on LinkedIn',
         ],
         'company_description_text': 'Lexroom builds software for lawyers.… more',
+        'people_settled': True,
+        'people_groups': [],
     }
 
 
@@ -738,6 +742,110 @@ def test_each_record_has_its_own_list_of_benefits() -> None:
     assert first.job_post_benefits is not second.job_post_benefits
 
 
+ADA_LINK = 'https://www.linkedin.com/in/ada-example/'
+ADA = HiringTeamMember(
+    name='Ada Example',
+    headline='Founding AI Engineer',
+    profile_link=ADA_LINK,
+    connection_degree='3rd+',
+    role='Job poster',
+)
+ADA_TEXTS = ['Ada Example ', '• 3rd+', 'Founding AI Engineer', 'Job poster']
+
+
+def _person(*texts: str, link: str = ADA_LINK) -> RawPerson:
+    return {'texts': list(texts), 'link': link}
+
+
+def _group(*members: RawPerson, heading: str = 'Meet the hiring team') -> RawPeopleGroup:
+    return {'heading': heading, 'members': list(members)}
+
+
+def _hiring_team(*groups: RawPeopleGroup) -> list[HiringTeamMember]:
+    raw: RawJobDetails = {**FRESH, 'people_groups': list(groups)}
+    return parse_job_details(raw, NOW).hiring_team
+
+
+@pytest.mark.parametrize(
+    'person, member',
+    [
+        (_person(*ADA_TEXTS), ADA),
+        (_person(*ADA_TEXTS[:3], ''), ADA._replace(role='')),
+        (_person(*ADA_TEXTS[:3]), ADA._replace(role='')),
+        (_person(*ADA_TEXTS, link=''), ADA._replace(profile_link='')),
+        (_person(*ADA_TEXTS, link=f'{ADA_LINK}?trackingId=INHU'), ADA),
+        (_person('Ada Example', *ADA_TEXTS[2:]), ADA._replace(connection_degree='')),
+        (_person('Ada Example', '1st', *ADA_TEXTS[2:]), ADA._replace(connection_degree='1st')),
+        (_person('Ada Example', '• 3rd+', '', 'Job poster'), ADA._replace(headline='')),
+        (_person('', *ADA_TEXTS[1:]), ADA._replace(name='')),
+        (_person(*ADA_TEXTS[1:]), ADA._replace(name='')),
+        (_person('Ada Example', 'Verified', *ADA_TEXTS[1:]), ADA),
+        (_person('Ada Example', '• 3rd+', 'Premium', *ADA_TEXTS[2:]), ADA),
+        (
+            _person('Ada Example', '• 3rd+', 'Founding AI Engineer | Ex-Roblox | Ex-Yahoo', ''),
+            ADA._replace(headline='Founding AI Engineer | Ex-Roblox | Ex-Yahoo', role=''),
+        ),
+        (_person('Ada Example'), HiringTeamMember(name='Ada Example', profile_link=ADA_LINK)),
+    ],
+    ids=[
+        'full',
+        'empty role',
+        'no role',
+        'no link',
+        'tracked link',
+        'no degree',
+        'degree without a bullet',
+        'empty headline',
+        'empty name',
+        'no name',
+        'verified',
+        'premium',
+        'bars in the headline',
+        'name alone',
+    ],
+)
+def test_a_member_of_the_hiring_team(person: RawPerson, member: HiringTeamMember) -> None:
+    assert _hiring_team(_group(person)) == [member]
+
+
+def test_the_hiring_team_keeps_the_order_of_its_members() -> None:
+    zoe = _person('Zoé Sample', '• 2nd', 'Recruiter', '', link='')
+
+    assert _hiring_team(_group(_person(*ADA_TEXTS), zoe)) == [
+        ADA,
+        HiringTeamMember(name='Zoé Sample', headline='Recruiter', connection_degree='2nd'),
+    ]
+
+
+@pytest.mark.parametrize(
+    'heading', ['People from your school', 'Meet the hiring team at Lexroom', 'Your connections']
+)
+def test_people_of_another_group_are_not_the_hiring_team(heading: str) -> None:
+    other = _group(_person('Zoé Sample', '• 1st', 'Recruiter', ''), heading=heading)
+
+    assert _hiring_team(other) == []
+    assert _hiring_team(other, _group(_person(*ADA_TEXTS)), other) == [ADA]
+
+
+def test_a_job_without_people_has_no_hiring_team() -> None:
+    assert _hiring_team() == []
+    assert _hiring_team(_group()) == []
+
+
+def test_the_hiring_team_reaches_both_records_as_a_list_of_their_own() -> None:
+    raw: RawJobDetails = {**FRESH, 'people_groups': [_group(_person(*ADA_TEXTS))]}
+    details = parse_job_details(raw, NOW)
+    card = parse_job_record(PLAIN_CARD)
+
+    for data in (details.event_data(), card.event_data('', '', 0, details)):
+        assert data.hiring_team == [ADA]
+        assert data.hiring_team is not details.hiring_team
+
+    first, second = (card.event_data('', '', 0) for _ in range(2))
+    assert first.hiring_team == []
+    assert first.hiring_team is not second.hiring_team
+
+
 def test_every_field_of_the_panel_reaches_the_event_data() -> None:
     job = JobDetails(
         job_id='4438239210',
@@ -762,6 +870,7 @@ def test_every_field_of_the_panel_reaches_the_event_data() -> None:
         company_linkedin_members='330 on LinkedIn',
         company_description='Lexroom builds software for lawyers.',
         job_post_benefits=['401(k)'],
+        hiring_team=[ADA],
         verified=True,
         promoted=True,
         actively_reviewing=True,
@@ -798,4 +907,5 @@ def test_every_field_of_the_panel_reaches_the_event_data() -> None:
         company_linkedin_members='330 on LinkedIn',
         company_description='Lexroom builds software for lawyers.',
         job_post_benefits=['401(k)'],
+        hiring_team=[ADA],
     )
