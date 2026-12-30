@@ -1685,9 +1685,9 @@ class AuthenticatedStrategy:
         The components stream in: "About the job" first renders as an empty placeholder, and
         "About the company" may follow later still, and so may the people one can reach out to,
         whose slot is a skeleton until it is filled or emptied. The details are read once the
-        description holds text, the company section has rendered and the people slot has
-        settled; when the wait runs out before that, the latest read holding a description is
-        returned as it is, its `people_settled` telling whether the slot had settled.
+        description and the company section hold text and the people slot has settled; when the
+        wait runs out before that, the latest read holding a description is returned as it is,
+        its `people_settled` telling whether the slot had settled.
 
         :param page: Page
         :param job_id: str
@@ -1709,7 +1709,8 @@ class AuthenticatedStrategy:
             raw = read_job_details(answer) if answer else None
 
             if raw and raw['top_texts'] and parse_job_details(raw, datetime.now()).description:
-                if raw['company_texts'] and raw['people_settled']:
+                company_rendered = any(text.strip() for text in raw['company_texts'])
+                if company_rendered and raw['people_settled']:
                     return raw
                 partial = raw
 

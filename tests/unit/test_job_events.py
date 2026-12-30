@@ -341,6 +341,28 @@ def test_a_job_read_wrong_is_an_error_event_naming_the_field_and_the_run_continu
     assert 'company_img: expected a string, found NoneType' in errors[0]
 
 
+def test_a_company_section_without_text_yet_is_waited_for(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class StreamingPage(FakePage):
+        reads = 0
+
+        def read_details(self, job_id: str) -> RawJobDetails:
+            self.reads += 1
+            details = super().read_details(job_id)
+            if self.reads == 1:
+                details['company_texts'] = ['', ' ']
+            return details
+
+    scraper = _scraper(monkeypatch, StreamingPage())
+    delivered: list[str] = []
+    scraper.on(Events.DATA, lambda data: delivered.append(data.company_employee_count))
+
+    scraper.run(_query(limit=1))
+
+    assert delivered == ['201-500 employees']
+
+
 class MisreadProbeBrowser(FakePage):
     """The page answers `misread` to the script containing `probe`."""
 
