@@ -42,6 +42,13 @@ def test_a_single_job_is_delivered_from_its_own_page(linkedin: FakeLinkedin) -> 
                 salary='30K EUR/yr - 50K EUR/yr',
                 applicant_count='Over 100 people clicked apply',
                 reposted=True,
+                is_verified=True,
+                is_promoted=True,
+                company_industry='Technology, Information and Internet',
+                company_followers='36,320 followers',
+                company_linkedin_members='330 on LinkedIn',
+                company_description='Lexroom builds software for lawyers.',
+                job_post_benefits=['Commuter benefits', 'Disability insurance', '401(k)'],
             ),
         )
     ]
@@ -58,6 +65,25 @@ def test_a_single_job_scraped_async_delivers_its_pills(linkedin: FakeLinkedin) -
     assert [(data.salary, data.insights) for data in delivered] == [
         ('30K EUR/yr - 50K EUR/yr', ['Hybrid', 'Full-time'])
     ]
+
+
+def test_the_jobs_suggested_under_a_single_job_do_not_mark_it(linkedin: FakeLinkedin) -> None:
+    scraper = LinkedinScraper(slow_mo=0.2)
+    delivered: list[EventData] = []
+    scraper.on(Events.DATA, delivered.append)
+
+    scraper.scrape_job('4493630969')
+
+    (data,) = delivered
+    assert (data.is_verified, data.is_promoted) == (False, False)
+    assert (data.is_actively_reviewing, data.is_early_applicant) == (None, None)
+    assert (data.company_industry, data.company_followers, data.company_linkedin_members) == (
+        'Technology, Information and Internet',
+        '36,320 followers',
+        '330 on LinkedIn',
+    )
+    assert data.job_post_benefits == ['Commuter benefits', 'Disability insurance', '401(k)']
+    assert data.benefits == []
 
 
 def test_a_job_that_was_taken_down_is_not_found(linkedin: FakeLinkedin) -> None:

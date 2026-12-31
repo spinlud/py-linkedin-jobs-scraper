@@ -248,10 +248,15 @@ class FakePage:
             ],
             'anchors': [],
             'button_labels': [],
+            'image_labels': [],
             'company_img': '',
             'description_text': 'Lexroom is building the AI platform where legal work gets done.',
             'description_html': '<p>Lexroom is building the AI platform where legal work gets done.</p>',
+            'about_texts': [],
             'company_texts': ['Lexroom', '201-500 employees'],
+            'company_description_text': '',
+            'people_settled': True,
+            'people_groups': [],
         }
 
 
@@ -334,6 +339,65 @@ def test_a_job_read_wrong_is_an_error_event_naming_the_field_and_the_run_continu
     assert delivered == JOB_IDS[1:]
     assert len(errors) == 1
     assert 'company_img: expected a string, found NoneType' in errors[0]
+
+
+def test_a_company_section_without_text_yet_is_waited_for(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class StreamingPage(FakePage):
+        reads = 0
+
+        def read_details(self, job_id: str) -> RawJobDetails:
+            self.reads += 1
+            details = super().read_details(job_id)
+            if self.reads == 1:
+                details['company_texts'] = ['', ' ']
+            return details
+
+    scraper = _scraper(monkeypatch, StreamingPage())
+    delivered: list[str] = []
+    scraper.on(Events.DATA, lambda data: delivered.append(data.company_employee_count))
+
+    scraper.run(_query(limit=1))
+
+    assert delivered == ['201-500 employees']
+
+
+class UnsettledPeoplePage(FakePage):
+    """The people of a job never load, and the panel says the first job is promoted."""
+
+    def read_details(self, job_id: str) -> RawJobDetails:
+        details = super().read_details(job_id)
+        details['people_settled'] = False
+        if job_id == JOB_IDS[0]:
+            details['top_texts'].append('Promoted by hirer · Responses managed off LinkedIn')
+        return details
+
+
+@pytest.mark.parametrize(
+    'skip_promoted_jobs, job_id', [(False, JOB_IDS[0]), (True, JOB_IDS[1])], ids=['read', 'skipped']
+)
+def test_a_searched_job_is_delivered_with_a_warning_when_its_people_never_load(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    skip_promoted_jobs: bool,
+    job_id: str,
+) -> None:
+    scraper = _scraper(monkeypatch, UnsettledPeoplePage())
+    delivered: list[EventData] = []
+    scraper.on(Events.DATA, delivered.append)
+    options = QueryOptions(locations=['103350119'], limit=1, skip_promoted_jobs=skip_promoted_jobs)
+
+    with caplog.at_level(logging.WARNING):
+        scraper.run(Query(query='engineer', options=options))
+
+    (data,) = delivered
+    assert data.job_id == job_id
+    assert data.company_employee_count == '201-500 employees'
+    assert data.hiring_team == []
+    # A skipped job has no record for the warning to be about
+    (warning,) = [text for text in caplog.messages if 'its hiring team is unknown' in text]
+    assert job_id in warning
 
 
 class MisreadProbeBrowser(FakePage):

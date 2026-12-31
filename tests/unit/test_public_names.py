@@ -9,6 +9,7 @@ PUBLIC_NAMES = {
         'EventNotFound',
         'EventSession',
         'Events',
+        'HiringTeamMember',
     },
     'linkedin_jobs_scraper.exceptions': {
         'CallbackException',

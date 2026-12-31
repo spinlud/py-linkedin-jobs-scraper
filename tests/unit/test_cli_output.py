@@ -29,7 +29,7 @@ from linkedin_jobs_scraper.cli.output import (
     resolve_format,
 )
 from linkedin_jobs_scraper.cli.spinner import Spinner
-from linkedin_jobs_scraper.events import EventData
+from linkedin_jobs_scraper.events import EventData, HiringTeamMember
 
 _ANSI_RE = re.compile(r'\x1b\[[0-9;]*m')
 
@@ -194,7 +194,7 @@ def test_csv_raw_preserves_newline(tmp_path: Path) -> None:
 def test_structured_default_selects_all_fields() -> None:
     fields = resolve_fields(_config(), 'jsonl')
     assert fields == list(EventData._fields)
-    assert len(fields) == 23
+    assert len(fields) == 33
 
 
 def test_table_default_selects_curated_fields() -> None:
@@ -514,3 +514,262 @@ def test_vertical_no_inter_section_blank() -> None:
     # No inter-section blank from the writer; the margin is owned by Feedback.
     assert lines[second - 1] != ''
     assert '' not in lines
+
+
+# --- hiring team and the other optional signals ---------------------------
+
+_EXISTING_FIELD_COLORS = {
+    'query': '\x1b[34m',
+    'location': '\x1b[31m',
+    'resolved_location': '\x1b[92m',
+    'job_id': '\x1b[93m',
+    'job_index': '\x1b[94m',
+    'title': '\x1b[1m',
+    'company': '\x1b[32m',
+    'company_employee_count': '\x1b[95m',
+    'place': '\x1b[33m',
+    'description': '\x1b[91m',
+    'description_html': '\x1b[34m',
+    'date': '\x1b[35m',
+    'date_text': '\x1b[31m',
+    'insights': '\x1b[92m',
+    'salary': '\x1b[93m',
+    'is_easy_apply': '\x1b[94m',
+    'applicant_count': '\x1b[95m',
+    'benefits': '\x1b[91m',
+    'reposted': '\x1b[34m',
+}
+
+_ADA = HiringTeamMember(
+    name='Ada Example',
+    headline='Founding AI Engineer | Ex-Roblox | Ex-Yahoo',
+    profile_link='https://example.com/in/ada-example',
+    connection_degree='2nd',
+    role='Job poster',
+)
+_ZOE = HiringTeamMember(name='Zoé Sample')
+
+
+def _team_record(*members: HiringTeamMember) -> EventData:
+    return _sample_record()._replace(hiring_team=list(members))
+
+
+def _write_file(path: Path, record: EventData, raw: bool = False) -> str:
+    writer = create_writer(_config(out_path=str(path), raw=raw), _disabled_spinner())
+    writer.begin()
+    writer.write(record)
+    writer.end()
+    return path.read_bytes().decode('utf-8')
+
+
+def _csv_row(path: Path, record: EventData, raw: bool = False) -> dict[str, str]:
+    text = _write_file(path, record, raw)
+    return next(csv.DictReader(io.StringIO(text, newline='')))
+
+
+def _table_lines(
+    record: EventData,
+    fields: list[str],
+    *,
+    vertical: bool = False,
+    raw: bool = False,
+    use_color: bool = False,
+    use_hyperlinks: bool = False,
+) -> list[str]:
+    writer = TableWriter(fields, raw, vertical, use_color, use_hyperlinks, _disabled_spinner())
+    writer._widths = [60] * len(fields)
+    buffer = io.StringIO()
+    with contextlib.redirect_stdout(buffer):
+        writer.write(record)
+    # Not splitlines(), which would also split at the control characters under test.
+    return buffer.getvalue().rstrip('\n').split('\n')
+
+
+def test_new_fields_follow_the_existing_ones_with_their_defaults() -> None:
+    assert EventData._fields[:23] == (
+        'query',
+        'location',
+        'resolved_location',
+        'job_id',
+        'job_index',
+        'link',
+        'apply_link',
+        'title',
+        'company',
+        'company_link',
+        'company_employee_count',
+        'company_img_link',
+        'place',
+        'description',
+        'description_html',
+        'date',
+        'date_text',
+        'insights',
+        'salary',
+        'is_easy_apply',
+        'applicant_count',
+        'benefits',
+        'reposted',
+    )
+    assert list(EventData()._asdict().items())[23:] == [
+        ('is_verified', False),
+        ('is_promoted', False),
+        ('is_actively_reviewing', None),
+        ('is_early_applicant', None),
+        ('company_industry', ''),
+        ('company_followers', ''),
+        ('company_linkedin_members', ''),
+        ('company_description', ''),
+        ('job_post_benefits', []),
+        ('hiring_team', []),
+    ]
+    assert HiringTeamMember()._asdict() == {
+        'name': '',
+        'headline': '',
+        'profile_link': '',
+        'connection_degree': '',
+        'role': '',
+    }
+
+
+def test_table_default_columns_and_existing_colours_are_stable() -> None:
+    assert TABLE_DEFAULT_FIELDS == (
+        'title',
+        'company',
+        'place',
+        'date',
+        'salary',
+        'applicant_count',
+        'benefits',
+        'reposted',
+        'link',
+    )
+    assert {
+        name: output_module.FIELD_COLORS[name] for name in _EXISTING_FIELD_COLORS
+    } == _EXISTING_FIELD_COLORS
+
+
+@pytest.mark.parametrize('suffix', ['json', 'jsonl'])
+@pytest.mark.parametrize('raw', [False, True])
+def test_json_hiring_team_is_a_list_of_objects(tmp_path: Path, suffix: str, raw: bool) -> None:
+    member = _ADA._replace(headline='Builds\n\tthings')
+    text = _write_file(tmp_path / f'out.{suffix}', _team_record(member, _ZOE), raw)
+    parsed = json.loads(text)
+    record = parsed[0] if suffix == 'json' else parsed
+
+    assert record['hiring_team'] == [
+        {**member._asdict(), 'headline': 'Builds\n\tthings' if raw else 'Builds things'},
+        _ZOE._asdict(),
+    ]
+    assert 'Zoé' in text
+
+
+@pytest.mark.parametrize('suffix', ['json', 'jsonl'])
+def test_json_empty_team_and_unknown_signals(tmp_path: Path, suffix: str) -> None:
+    parsed = json.loads(_write_file(tmp_path / f'out.{suffix}', _team_record()))
+    record = parsed[0] if suffix == 'json' else parsed
+
+    assert record['hiring_team'] == []
+    assert record['is_actively_reviewing'] is None
+    assert record['is_early_applicant'] is None
+
+
+def test_csv_hiring_team_round_trips_as_compact_json(tmp_path: Path) -> None:
+    record = _team_record(_ADA, _ZOE)._replace(job_post_benefits=['Medical', '401(k)'])
+    row = _csv_row(tmp_path / 'out.csv', record)
+
+    assert json.loads(row['hiring_team']) == [_ADA._asdict(), _ZOE._asdict()]
+    assert row['hiring_team'].startswith('[{"name":"Ada Example","headline":')
+    assert 'Zoé' in row['hiring_team']
+    assert row['job_post_benefits'] == 'Medical|401(k)'
+
+
+def test_csv_hiring_team_collapses_whitespace_unless_raw(tmp_path: Path) -> None:
+    record = _team_record(_ADA._replace(headline='Builds\nthings'))
+
+    for raw, headline in ((False, 'Builds things'), (True, 'Builds\nthings')):
+        row = _csv_row(tmp_path / 'out.csv', record, raw)
+        assert json.loads(row['hiring_team'])[0]['headline'] == headline
+
+
+def test_csv_empty_team_and_unknown_signals(tmp_path: Path) -> None:
+    row = _csv_row(tmp_path / 'out.csv', _team_record())
+
+    assert row['hiring_team'] == '[]'
+    assert row['job_post_benefits'] == ''
+    assert row['is_actively_reviewing'] == ''
+    assert row['is_early_applicant'] == ''
+
+
+def test_structured_output_keeps_control_characters_of_the_source(tmp_path: Path) -> None:
+    member = _ADA._replace(name='Ada\x1b[31m Example')
+    record = _team_record(member)
+
+    assert json.loads(_write_file(tmp_path / 'out.jsonl', record))['hiring_team'] == [
+        member._asdict()
+    ]
+    row = _csv_row(tmp_path / 'out.csv', record)
+    assert json.loads(row['hiring_team']) == [member._asdict()]
+
+
+def test_columnar_hiring_team_shows_names_and_roles() -> None:
+    lines = _table_lines(_team_record(_ADA, _ZOE), ['hiring_team'])
+    assert lines[-1].split(maxsplit=1)[1].rstrip() == 'Ada Example (Job poster), Zoé Sample'
+
+
+def test_vertical_hiring_team_shows_every_known_detail() -> None:
+    lines = _table_lines(_team_record(_ADA, _ZOE), ['hiring_team'], vertical=True)
+    assert lines[1:] == [
+        'hiring_team: Ada Example (Job poster) · Founding AI Engineer | Ex-Roblox | Ex-Yahoo'
+        ' · 2nd · https://example.com/in/ada-example',
+        '             Zoé Sample',
+    ]
+
+
+def test_vertical_hiring_team_links_the_profile() -> None:
+    line = _table_lines(
+        _team_record(_ADA), ['hiring_team'], vertical=True, use_color=True, use_hyperlinks=True
+    )[1]
+    url = _ADA.profile_link
+    assert line.endswith(f' · \x1b]8;;{url}\x1b\\\x1b[36m{url}\x1b[0m\x1b]8;;\x1b\\')
+    color = output_module.FIELD_COLORS['hiring_team']
+    assert f'{color}Ada Example (Job poster)\x1b[0m' in line
+
+
+@pytest.mark.parametrize('vertical', [False, True])
+def test_table_empty_team_and_unknown_signals_are_blank(vertical: bool) -> None:
+    fields = ['is_actively_reviewing', 'is_early_applicant', 'hiring_team']
+    lines = _table_lines(_team_record(), fields, vertical=vertical)
+
+    if vertical:
+        assert [line.split(':')[1].strip() for line in lines[1:]] == ['', '', '']
+    else:
+        assert lines[-1].split() == ['1']
+
+
+@pytest.mark.parametrize('vertical', [False, True])
+@pytest.mark.parametrize('raw', [False, True])
+def test_table_strips_control_characters_of_members(vertical: bool, raw: bool) -> None:
+    member = HiringTeamMember(
+        name='Ada\x1b[31m Exa\x9bmple',
+        headline='Buil\x07der',
+        profile_link='https://example.com/in/ada\x1b\\\x9c\x07-example',
+        connection_degree='2\x00nd',
+        role='Job\x1b]0;owned\x07 poster',
+    )
+    lines = _table_lines(_team_record(member), ['hiring_team'], vertical=vertical, raw=raw)
+    out = '\n'.join(lines[1:])
+
+    assert 'Ada[31m Example (Job]0;owned poster)' in out
+    assert not re.search(r'[\x00-\x09\x0b-\x1f\x7f-\x9f]', out)
+    if vertical:
+        assert ' · Builder · 2nd · https://example.com/in/ada\\-example' in out
+
+
+def test_vertical_link_target_is_stripped_before_the_escape_codes() -> None:
+    member = HiringTeamMember(profile_link='https://example.com/in/ada\x07\x9c\x1b-example')
+    line = _table_lines(_team_record(member), ['hiring_team'], vertical=True, use_hyperlinks=True)[
+        1
+    ]
+    url = 'https://example.com/in/ada-example'
+    assert line == f'hiring_team: \x1b]8;;{url}\x1b\\{url}\x1b]8;;\x1b\\'

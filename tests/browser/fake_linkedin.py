@@ -47,6 +47,8 @@ class FakeLinkedin:
         self.search: tuple[str, ...] | None = None
         # Whether every job's details come back in a shape the scraper cannot read
         self.details_changed = False
+        # The people one can reach out to, on the details of every job
+        self.people_slot = pages.NO_PEOPLE
         # How many clicks on the location control of each search page open nothing
         self.picker_ignored_clicks = 0
         # How many search pages, from the first, ignore every click on their location control
@@ -175,7 +177,7 @@ class FakeLinkedin:
             return 429, ()
         if self.details_changed:
             return 200, (pages.CHANGED_DETAILS,)
-        return 200, (pages.job_details(job_id),)
+        return 200, (pages.job_details(job_id, people_slot=self.people_slot),)
 
     def _page(self, url: str, cookie: str) -> tuple[int, tuple[str, ...]]:
         """The status and the parts of the page, which is streamed in one part after the other"""
@@ -212,7 +214,7 @@ class FakeLinkedin:
         job_id = ''.join(filter(str.isdigit, path))
 
         if path == f'/jobs/view/{job_id}/':
-            return 200, (pages.single_job(job_id),)
+            return 200, (pages.single_job(job_id, self.people_slot),)
 
         if path == f'{pages.DETAILS_PATH}{job_id}' and job_id in pages.JOBS:
             return self._job_details(job_id)

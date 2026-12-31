@@ -15,7 +15,7 @@ from collections.abc import Iterator, Mapping
 from time import monotonic
 from typing import TYPE_CHECKING, NamedTuple
 
-from .job_record import RawAnchor, RawJobDetails, RawJobRecord
+from .job_record import RawAnchor, RawJobDetails, RawJobRecord, RawPeopleGroup, RawPerson
 
 if TYPE_CHECKING:
     from .browser import Page
@@ -117,6 +117,13 @@ def read_texts(raw: Mapping[str, object], key: str) -> list[str]:
     return as_texts(read_value(raw, key), key)
 
 
+def read_bool(raw: Mapping[str, object], key: str) -> bool:
+    value = read_value(raw, key)
+    if not isinstance(value, bool):
+        raise _unexpected(key, 'a boolean', value)
+    return value
+
+
 def as_int(value: object, key: str) -> int:
     # Python counts true and false among the integers
     if not isinstance(value, int) or isinstance(value, bool):
@@ -143,6 +150,19 @@ def _read_anchor(answer: object) -> RawAnchor:
     }
 
 
+def _read_person(answer: object) -> RawPerson:
+    raw = as_mapping(answer, 'members')
+    return {'texts': read_texts(raw, 'texts'), 'link': read_str(raw, 'link')}
+
+
+def _read_people_group(answer: object) -> RawPeopleGroup:
+    raw = as_mapping(answer, 'people_groups')
+    return {
+        'heading': read_str(raw, 'heading'),
+        'members': [_read_person(person) for person in read_list(raw, 'members')],
+    }
+
+
 def read_job_details(answer: object) -> RawJobDetails:
     raw = as_mapping(answer, 'job details')
     return {
@@ -150,10 +170,15 @@ def read_job_details(answer: object) -> RawJobDetails:
         'top_texts': read_texts(raw, 'top_texts'),
         'anchors': [_read_anchor(anchor) for anchor in read_list(raw, 'anchors')],
         'button_labels': read_texts(raw, 'button_labels'),
+        'image_labels': read_texts(raw, 'image_labels'),
         'company_img': read_str(raw, 'company_img'),
         'description_text': read_str(raw, 'description_text'),
         'description_html': read_str(raw, 'description_html'),
+        'about_texts': read_texts(raw, 'about_texts'),
         'company_texts': read_texts(raw, 'company_texts'),
+        'company_description_text': read_str(raw, 'company_description_text'),
+        'people_settled': read_bool(raw, 'people_settled'),
+        'people_groups': [_read_people_group(group) for group in read_list(raw, 'people_groups')],
     }
 
 

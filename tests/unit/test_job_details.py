@@ -10,12 +10,14 @@ from datetime import datetime
 
 import pytest
 
-from linkedin_jobs_scraper.events import EventData
+from linkedin_jobs_scraper.events import EventData, HiringTeamMember
 from linkedin_jobs_scraper.utils.job_record import (
     JobDetails,
     RawAnchor,
     RawJobDetails,
     RawJobRecord,
+    RawPeopleGroup,
+    RawPerson,
     parse_job_details,
     parse_job_record,
 )
@@ -69,10 +71,16 @@ def details(job_id: str, top_line: str) -> RawJobDetails:
             {'text': 'Activate Premium for €0', 'href': PREMIUM_HREF, 'label': ''},
         ],
         'button_labels': ['More options', 'Apply on company website', 'Save the job'],
+        'image_labels': ['Company logo for, Lexroom.'],
         'company_img': 'https://media.licdn.com/dms/image/v2/D4D0BAQGnw939z1kvYw/lex_room_logo',
         'description_text': 'About the job\n\nLexroom is building the AI platform where legal work gets done.',
         'description_html': '<div><h2 class="cfsjq5">About the job</h2><p class="x">Lexroom is '
         'building the AI platform where legal work gets done.</p></div>',
+        'about_texts': [
+            'About the job',
+            'Benefits found in job post',
+            'Commuter benefits, Disability insurance, 401(k)',
+        ],
         'company_texts': [
             'Lexroom',
             '36,320 followers',
@@ -82,15 +90,20 @@ def details(job_id: str, top_line: str) -> RawJobDetails:
             '201-500 employees',
             ' • ',
             '330 on LinkedIn',
-            '…',
-            ' more',
         ],
+        'company_description_text': 'Lexroom builds software for lawyers.… more',
+        'people_settled': True,
+        'people_groups': [],
     }
 
 
-REPOSTED = details(
-    '4438239210', 'Milan, Lombardy, Italy · Reposted 5 days ago · Over 100 people clicked apply'
-)
+REPOSTED: RawJobDetails = {
+    **details(
+        '4438239210',
+        'Milan, Lombardy, Italy · Reposted 5 days ago · Over 100 people clicked apply',
+    ),
+    'image_labels': ['Company logo for, Lexroom.', 'Verified job'],
+}
 FRESH = details('4492629290', 'Padua, Veneto, Italy · 3 hours ago · 13 applicants')
 
 
@@ -499,6 +512,340 @@ def test_benefits_come_from_the_card_pill(metadata: tuple[str, ...], benefits: l
     assert data.benefits == benefits
 
 
+def _with_company(*texts: str) -> RawJobDetails:
+    return {**FRESH, 'company_texts': ['Lexroom', '36,320 followers', 'Follow', *texts]}
+
+
+@pytest.mark.parametrize(
+    'raw, industry, employees, members',
+    [
+        (FRESH, 'Technology, Information and Internet', '201-500 employees', '330 on LinkedIn'),
+        (
+            _with_company('Restaurants', ' • ', '10001+ employees', ' • ', '3,673 on LinkedIn'),
+            'Restaurants',
+            '10001+ employees',
+            '3,673 on LinkedIn',
+        ),
+        (
+            _with_company('Retail', ' • ', '2-10 employees', ' • ', '0 on LinkedIn', ' ', 'Apply'),
+            'Retail',
+            '2-10 employees',
+            '0 on LinkedIn',
+        ),
+        (
+            _with_company('2-10 employees', ' • ', '19 on LinkedIn'),
+            '',
+            '2-10 employees',
+            '19 on LinkedIn',
+        ),
+        (_with_company('2-10 employees'), '', '2-10 employees', ''),
+        (_with_company('Retail', ' • ', '2-10 employees'), 'Retail', '2-10 employees', ''),
+        (
+            _with_company('Retail', ' • ', 'Italy', ' • ', '2-10 employees'),
+            '',
+            '2-10 employees',
+            '',
+        ),
+        (_with_company(), '', '', ''),
+    ],
+    ids=[
+        'whole line',
+        'open-ended employee count',
+        'no members, and a text after the line',
+        'no industry',
+        'no bullet',
+        'no members segment',
+        'two segments that are no count',
+        'no line',
+    ],
+)
+def test_the_company_line_is_told_apart_by_its_segments(
+    raw: RawJobDetails, industry: str, employees: str, members: str
+) -> None:
+    job = parse_job_details(raw, NOW)
+    assert (job.company_industry, job.company_employee_count, job.company_linkedin_members) == (
+        industry,
+        employees,
+        members,
+    )
+
+
+def test_the_followers_keep_linkedins_wording() -> None:
+    assert parse_job_details(FRESH, NOW).company_followers == '36,320 followers'
+    raw: RawJobDetails = {**FRESH, 'company_texts': ['Lexroom', 'Follow']}
+    assert parse_job_details(raw, NOW).company_followers == ''
+
+
+@pytest.mark.parametrize(
+    'text, description',
+    [
+        ('Every charm tells\na story.… more', 'Every charm tells\na story.'),
+        ('Every charm tells a story.\n… more', 'Every charm tells a story.'),
+        (
+            'The computer use platform for enterprise workflows. ',
+            'The computer use platform for enterprise workflows.',
+        ),
+        ('', ''),
+    ],
+    ids=['long bio', 'toggle on its own line', 'short bio without a toggle', 'no bio'],
+)
+def test_the_company_description_drops_the_expand_toggle(text: str, description: str) -> None:
+    raw: RawJobDetails = {**FRESH, 'company_description_text': text}
+    assert parse_job_details(raw, NOW).company_description == description
+
+
+@pytest.mark.parametrize(
+    'texts, benefits',
+    [
+        (
+            [
+                'About the job',
+                'Benefits found in job post',
+                'Commuter benefits, Disability insurance, Flexible Spending Account (FSA)',
+            ],
+            ['Commuter benefits', 'Disability insurance', 'Flexible Spending Account (FSA)'],
+        ),
+        (['About the job', 'Benefits found in job post', '401(k)'], ['401(k)']),
+        (
+            ['Benefits found in job post', ' Vision insurance,, 401(k), '],
+            ['Vision insurance', '401(k)'],
+        ),
+        (['About the job', 'Benefits found in job post'], []),
+        (['About the job', 'Vision insurance, 401(k)'], []),
+        ([], []),
+    ],
+    ids=['several', 'one', 'empty items', 'heading alone', 'no heading', 'nothing'],
+)
+def test_the_benefits_of_the_job_post_follow_their_heading(
+    texts: list[str], benefits: list[str]
+) -> None:
+    raw: RawJobDetails = {**FRESH, 'about_texts': texts}
+    assert parse_job_details(raw, NOW).job_post_benefits == benefits
+
+
+@pytest.mark.parametrize(
+    'labels, verified',
+    [
+        (['Company logo for, Lexroom.', 'Verified job'], True),
+        # The badges of the hiring team's profiles
+        (['Company logo for, Lexroom.', 'Verified', 'Premium'], False),
+        ([], False),
+    ],
+)
+def test_only_the_job_marker_makes_a_panel_verified(labels: list[str], verified: bool) -> None:
+    raw: RawJobDetails = {**FRESH, 'image_labels': labels}
+    assert parse_job_details(raw, NOW).verified is verified
+
+
+@pytest.mark.parametrize(
+    'texts, reviewing',
+    [
+        ((TOP_LINE, 'Actively reviewing applicants', PREMIUM_TEXT), True),
+        ((TOP_LINE, 'Promoted by hirer · Actively reviewing applicants'), True),
+        ((TOP_LINE, 'No response insights available yet', PREMIUM_TEXT), False),
+        ((TOP_LINE, PREMIUM_TEXT, 'Actively reviewing applicants'), False),
+        ((TOP_LINE, 'Actively reviewing applicants for growth roles'), False),
+    ],
+    ids=['alone', 'after another segment', 'other status', 'later text', 'longer text'],
+)
+def test_the_status_line_says_applicants_are_reviewed(
+    texts: tuple[str, ...], reviewing: bool
+) -> None:
+    assert parse_job_details(_with_top_texts(*texts), NOW).actively_reviewing is reviewing
+
+
+# What the card and the panel can say of a job
+PLAIN_CARD: RawJobRecord = {
+    'job_id': '1',
+    'card_texts': ['Registered Nurse\nRegistered Nurse', 'Biograph', 'San Mateo, CA (On-site)'],
+    'card_labels': [],
+    'card_img': '',
+}
+MARKED_CARD: RawJobRecord = {
+    **PLAIN_CARD,
+    'card_texts': [
+        'Registered Nurse (Verified job)\nRegistered Nurse ',
+        'Biograph',
+        'San Mateo, CA (On-site)',
+        'Actively reviewing applicants',
+        'Be an early applicant',
+        ' · ',
+        'Promoted',
+    ],
+}
+PLAIN_PANEL = _with_top_texts(TOP_LINE, 'No response insights available yet')
+MARKED_PANEL: RawJobDetails = {
+    **_with_top_texts(TOP_LINE, 'Promoted by hirer · Actively reviewing applicants'),
+    'image_labels': ['Verified job'],
+}
+
+
+def _signals(data: EventData) -> tuple[bool, bool, bool | None, bool | None]:
+    return (
+        data.is_verified,
+        data.is_promoted,
+        data.is_actively_reviewing,
+        data.is_early_applicant,
+    )
+
+
+@pytest.mark.parametrize(
+    'card, panel, signals',
+    [
+        (MARKED_CARD, PLAIN_PANEL, (True, True, True, True)),
+        (PLAIN_CARD, MARKED_PANEL, (True, True, True, False)),
+        (PLAIN_CARD, PLAIN_PANEL, (False, False, False, False)),
+        (MARKED_CARD, None, (True, True, True, True)),
+        (PLAIN_CARD, None, (False, False, False, False)),
+    ],
+    ids=['card alone', 'panel alone', 'neither', 'marked card, no panel', 'plain card, no panel'],
+)
+def test_a_searched_job_has_the_signals_of_its_card_or_panel(
+    card: RawJobRecord,
+    panel: RawJobDetails | None,
+    signals: tuple[bool, bool, bool, bool],
+) -> None:
+    details = parse_job_details(panel, NOW) if panel else None
+    data = parse_job_record(card).event_data(query='', location='', job_index=0, details=details)
+    assert _signals(data) == signals
+
+
+@pytest.mark.parametrize(
+    'panel, signals',
+    [(MARKED_PANEL, (True, True, True, None)), (PLAIN_PANEL, (False, False, None, None))],
+)
+def test_a_single_job_leaves_unknown_what_its_page_does_not_say(
+    panel: RawJobDetails, signals: tuple[bool, bool, bool | None, None]
+) -> None:
+    assert _signals(parse_job_details(panel, NOW).event_data()) == signals
+
+
+def test_the_company_and_benefits_of_the_panel_reach_a_searched_job() -> None:
+    details = parse_job_details(FRESH, NOW)
+    data = parse_job_record(PLAIN_CARD).event_data('', '', 0, details)
+    assert data.company_industry == 'Technology, Information and Internet'
+    assert data.company_followers == '36,320 followers'
+    assert data.company_linkedin_members == '330 on LinkedIn'
+    assert data.company_description == 'Lexroom builds software for lawyers.'
+    assert data.job_post_benefits == ['Commuter benefits', 'Disability insurance', '401(k)']
+    # The card's own benefits stay apart from the posting's
+    assert data.benefits == []
+
+
+def test_each_record_has_its_own_list_of_benefits() -> None:
+    details = parse_job_details(FRESH, NOW)
+    assert details.event_data().job_post_benefits is not details.job_post_benefits
+
+    card = parse_job_record(PLAIN_CARD)
+    first, second = (card.event_data('', '', 0) for _ in range(2))
+    assert first.job_post_benefits == []
+    assert first.job_post_benefits is not second.job_post_benefits
+
+
+ADA_LINK = 'https://www.linkedin.com/in/ada-example/'
+ADA = HiringTeamMember(
+    name='Ada Example',
+    headline='Founding AI Engineer',
+    profile_link=ADA_LINK,
+    connection_degree='3rd+',
+    role='Job poster',
+)
+ADA_TEXTS = ['Ada Example ', '• 3rd+', 'Founding AI Engineer', 'Job poster']
+
+
+def _person(*texts: str, link: str = ADA_LINK) -> RawPerson:
+    return {'texts': list(texts), 'link': link}
+
+
+def _group(*members: RawPerson, heading: str = 'Meet the hiring team') -> RawPeopleGroup:
+    return {'heading': heading, 'members': list(members)}
+
+
+def _hiring_team(*groups: RawPeopleGroup) -> list[HiringTeamMember]:
+    raw: RawJobDetails = {**FRESH, 'people_groups': list(groups)}
+    return parse_job_details(raw, NOW).hiring_team
+
+
+@pytest.mark.parametrize(
+    'person, member',
+    [
+        (_person(*ADA_TEXTS), ADA),
+        (_person(*ADA_TEXTS[:3], ''), ADA._replace(role='')),
+        (_person(*ADA_TEXTS[:3]), ADA._replace(role='')),
+        (_person(*ADA_TEXTS, link=''), ADA._replace(profile_link='')),
+        (_person(*ADA_TEXTS, link=f'{ADA_LINK}?trackingId=INHU'), ADA),
+        (_person('Ada Example', *ADA_TEXTS[2:]), ADA._replace(connection_degree='')),
+        (_person('Ada Example', '1st', *ADA_TEXTS[2:]), ADA._replace(connection_degree='1st')),
+        (_person('Ada Example', '• 3rd+', '', 'Job poster'), ADA._replace(headline='')),
+        (_person('', *ADA_TEXTS[1:]), ADA._replace(name='')),
+        (_person(*ADA_TEXTS[1:]), ADA._replace(name='')),
+        (_person('Ada Example', 'Verified', *ADA_TEXTS[1:]), ADA),
+        (_person('Ada Example', '• 3rd+', 'Premium', *ADA_TEXTS[2:]), ADA),
+        (
+            _person('Ada Example', '• 3rd+', 'Founding AI Engineer | Ex-Roblox | Ex-Yahoo', ''),
+            ADA._replace(headline='Founding AI Engineer | Ex-Roblox | Ex-Yahoo', role=''),
+        ),
+        (_person('Ada Example'), HiringTeamMember(name='Ada Example', profile_link=ADA_LINK)),
+    ],
+    ids=[
+        'full',
+        'empty role',
+        'no role',
+        'no link',
+        'tracked link',
+        'no degree',
+        'degree without a bullet',
+        'empty headline',
+        'empty name',
+        'no name',
+        'verified',
+        'premium',
+        'bars in the headline',
+        'name alone',
+    ],
+)
+def test_a_member_of_the_hiring_team(person: RawPerson, member: HiringTeamMember) -> None:
+    assert _hiring_team(_group(person)) == [member]
+
+
+def test_the_hiring_team_keeps_the_order_of_its_members() -> None:
+    zoe = _person('Zoé Sample', '• 2nd', 'Recruiter', '', link='')
+
+    assert _hiring_team(_group(_person(*ADA_TEXTS), zoe)) == [
+        ADA,
+        HiringTeamMember(name='Zoé Sample', headline='Recruiter', connection_degree='2nd'),
+    ]
+
+
+@pytest.mark.parametrize(
+    'heading', ['People from your school', 'Meet the hiring team at Lexroom', 'Your connections']
+)
+def test_people_of_another_group_are_not_the_hiring_team(heading: str) -> None:
+    other = _group(_person('Zoé Sample', '• 1st', 'Recruiter', ''), heading=heading)
+
+    assert _hiring_team(other) == []
+    assert _hiring_team(other, _group(_person(*ADA_TEXTS)), other) == [ADA]
+
+
+def test_a_job_without_people_has_no_hiring_team() -> None:
+    assert _hiring_team() == []
+    assert _hiring_team(_group()) == []
+
+
+def test_the_hiring_team_reaches_both_records_as_a_list_of_their_own() -> None:
+    raw: RawJobDetails = {**FRESH, 'people_groups': [_group(_person(*ADA_TEXTS))]}
+    details = parse_job_details(raw, NOW)
+    card = parse_job_record(PLAIN_CARD)
+
+    for data in (details.event_data(), card.event_data('', '', 0, details)):
+        assert data.hiring_team == [ADA]
+        assert data.hiring_team is not details.hiring_team
+
+    first, second = (card.event_data('', '', 0) for _ in range(2))
+    assert first.hiring_team == []
+    assert first.hiring_team is not second.hiring_team
+
+
 def test_every_field_of_the_panel_reaches_the_event_data() -> None:
     job = JobDetails(
         job_id='4438239210',
@@ -518,7 +865,15 @@ def test_every_field_of_the_panel_reaches_the_event_data() -> None:
         company_employee_count='201-500 employees',
         description='Lexroom is building the AI platform.',
         description_html='<p>Lexroom is building the AI platform.</p>',
+        company_industry='Software Development',
+        company_followers='36,320 followers',
+        company_linkedin_members='330 on LinkedIn',
+        company_description='Lexroom builds software for lawyers.',
+        job_post_benefits=['401(k)'],
+        hiring_team=[ADA],
+        verified=True,
         promoted=True,
+        actively_reviewing=True,
     )
 
     assert job.event_data(query='engineer', location='Milan', job_index=3) == EventData(
@@ -543,4 +898,14 @@ def test_every_field_of_the_panel_reaches_the_event_data() -> None:
         company_employee_count='201-500 employees',
         description='Lexroom is building the AI platform.',
         description_html='<p>Lexroom is building the AI platform.</p>',
+        is_verified=True,
+        is_promoted=True,
+        is_actively_reviewing=True,
+        is_early_applicant=None,
+        company_industry='Software Development',
+        company_followers='36,320 followers',
+        company_linkedin_members='330 on LinkedIn',
+        company_description='Lexroom builds software for lawyers.',
+        job_post_benefits=['401(k)'],
+        hiring_team=[ADA],
     )

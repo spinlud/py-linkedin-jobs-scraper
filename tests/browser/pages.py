@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from html import escape
+from typing import NamedTuple
 from urllib.parse import urlencode
 
 from linkedin_jobs_scraper.utils.job_record import RawJobDetails, RawJobRecord
@@ -173,15 +174,107 @@ def _cards(cards: list[RawJobRecord], key_prefix: str) -> str:
 
 COMPANY_HREF = 'https://www.linkedin.com/company/lex-room/life/'
 COMPANY_BIO = 'Lexroom builds software for lawyers.'
+COMPANY_KEY = 'JobDetails_AboutTheCompany_{}'
+
+# The expand toggle of a text box
+EXPAND_TOGGLE = (
+    '<button data-testid="expandable-text-button"><span><span><span>…</span><span> more</span>'
+    '</span></span></button>'
+)
+
+# The jobs LinkedIn suggests under the one on its own page: other jobs' markers, and a link to
+# another company
+MORE_JOBS = """
+    <div componentkey="JobDetailsSimilarJobsSlot_{}"><div>
+        <h2>More jobs</h2>
+        <a href="https://www.linkedin.com/company/other-co/life/">Other Co</a>
+        <p>Data Engineer (Verified job)<br>Data Engineer
+            <span role="img" aria-label="Verified job"></span></p>
+        <p>Other Co</p><p>Rome (Hybrid)</p><p>Actively reviewing applicants</p>
+        <p>Posted 1 week ago</p><p> · </p><p>Be an early applicant</p><p> · </p><p>Promoted</p>
+        <p>Benefits found in job post</p><p>Pension plan</p>
+        <p>9 followers</p><p>Banking</p><p> • </p><p>1 employee</p><p> • </p><p>1 on LinkedIn</p>
+    </div></div>
+"""
 
 
 def _spans(texts: list[str]) -> str:
     return ''.join(f'<p><span>{escape(text)}</span></p>' for text in texts)
 
 
-def job_details(job_id: str, company_bio: bool = False) -> str:
-    """The column of a job's details, with the company's bio as the single job page shows it.
-    Every component is keyed by an id unrelated to the job's."""
+def _image_labels(labels: list[str]) -> str:
+    return ''.join(f'<span role="img" aria-label="{escape(label)}"></span>' for label in labels)
+
+
+PEOPLE_KEY = 'JobDetailsPeopleWhoCanHelpSlot_{}'
+
+# The slot of the people one can reach out to before its contents arrive: nested boxes, no text
+PEOPLE_SKELETON = '<div><div><div></div><div><div></div><div></div></div></div></div>'
+
+
+class PeopleSlot(NamedTuple):
+    """The slot of the people one can reach out to, None when the page has none"""
+
+    contents: str | None = ''
+    # What takes the place of its contents once every other component has arrived; None leaves
+    # them as they are
+    later: str | None = None
+
+
+NO_PEOPLE = PeopleSlot()
+
+
+def person(
+    name: str,
+    headline: str,
+    slug: str = '',
+    degree: str = '• 3rd+',
+    role: str = '',
+    badge: str = 'Verified',
+) -> str:
+    """The card of a person, whose name and texts lie in no link without a slug. No role and no
+    card without a link was seen live: where they stand is an assumption."""
+    tag = f'a href="https://www.linkedin.com/in/{slug}/"' if slug else 'div'
+    degree_text = f'<p>{escape(degree)}</p>' if degree else ''
+    return f"""
+        <div>
+            <{tag}>
+                <figure aria-hidden="true"><svg></svg><img alt="" src="data:,{slug}"></figure>
+                <div>
+                    <p><span>{escape(name)}<span role="img" aria-label="{badge}"></span></span></p>
+                    {degree_text}
+                    <div><p><span>{escape(headline)}</span></p></div>
+                    <p>{escape(role)}</p>
+                </div>
+            </{tag.split(maxsplit=1)[0]}>
+            <div><a href="/messaging/compose/?profileUrn=1" aria-label="Message">Message</a></div>
+        </div>
+    """
+
+
+def people_group(*people: str, heading: str = 'Meet the hiring team') -> str:
+    return f'<div><p>{escape(heading)}</p>{"".join(people)}</div>'
+
+
+def people(*groups: str) -> str:
+    """What fills the slot. The last group ends in a link to all of its people. One group of one
+    person is all that was seen live: how several are laid out is an assumption."""
+    show_all = '<hr role="presentation"><a href="/jobs/search-results/?currentJobId=1">Show all</a>'
+    inner = ''.join(groups).removesuffix('</div>') + f'{show_all}</div>'
+    return f'<div><div><div><h2>People you can reach out to</h2>{inner}</div></div></div>'
+
+
+def _people_slot(job_id: str, slot: PeopleSlot) -> str:
+    if slot.contents is None:
+        return ''
+    key = PEOPLE_KEY.format(job_id)
+    later = '' if slot.later is None else f' data-later="{escape(slot.later)}"'
+    return f'<div id="{key}" componentkey="{key}"{later}>{slot.contents}</div>'
+
+
+def job_details(job_id: str, more_jobs: str = '', people_slot: PeopleSlot = NO_PEOPLE) -> str:
+    """The column of a job's details, then the components of more_jobs. The "About the job"
+    component is keyed by an id unrelated to the job's."""
     job = JOBS[job_id]
     anchors = ''.join(
         f'<a href="{escape(anchor["href"])}" aria-label="{escape(anchor["label"])}">'
@@ -192,24 +285,29 @@ def job_details(job_id: str, company_bio: bool = False) -> str:
     # The company's name and followers are its link, the rest of its line follows
     name, rest = job['company_texts'][:2], job['company_texts'][2:]
     bio = (
-        f'<div data-testid="expandable-text-box"><p>{COMPANY_BIO}</p><button>… more</button></div>'
-        if company_bio
+        f'<p><span data-testid="expandable-text-box">{COMPANY_BIO}{EXPAND_TOGGLE}</span></p>'
+        if job['company_description_text']
         else ''
     )
+    # The heading of the section is part of its texts
+    about = _paragraphs(job['about_texts'][1:])
     return f"""
         <div data-testid="lazy-column">
             {_image(job['company_img'])}{_paragraphs(job['top_texts'])}{anchors}
-            {_buttons(job['button_labels'])}
+            {_image_labels(job['image_labels'])}{_buttons(job['button_labels'])}
+            {_people_slot(job_id, people_slot)}
             <div componentkey="934fb97d-ca4a-4f88-9665-aaf07fc70913">
                 <h2>About the job</h2>
                 <div data-testid="expandable-text-box">{posting}<button>… more</button></div>
+                <hr>{about}
             </div>
-            <div componentkey="526f5016-752c-4d39-bf88-90ad609d1f0a">
+            <div componentkey="{COMPANY_KEY.format(job_id)}">
                 <div><div><h2>About the company</h2></div><div>
                     <div><a href="{COMPANY_HREF}"><img src="data:,">{_spans(name)}</a></div>
                     <div>{_spans(rest)}</div>{bio}
                 </div></div>
             </div>
+            {more_jobs}
         </div>
     """
 
@@ -240,28 +338,36 @@ SERVER_ACTION_APPLY = f"""
 """
 
 # The components of a job arrive empty and fill in one after the other: in the order of the
-# page, or the last one first, as the company's section can on the single job page
+# page, or the last one first, as the company's section can on the single job page. The people
+# slot is there from the start, and changes well after them.
 STREAM_DETAILS = """
     function streamDetails(root, lastFirst) {
-        const components = root.querySelectorAll('[data-testid="lazy-column"] > [componentkey]');
+        const components = root.querySelectorAll(
+            '[data-testid="lazy-column"] > [componentkey]:not([id^="JobDetailsPeople"])');
         components.forEach((component, index) => {
             const contents = [...component.childNodes];
             const turn = lastFirst ? components.length - index : index + 1;
             component.replaceChildren();
             setTimeout(() => component.append(...contents), 150 * turn);
         });
+        const people = root.querySelector('[data-later]');
+        if (people) {
+            const later = people.dataset.later;
+            people.removeAttribute('data-later');
+            setTimeout(() => { people.innerHTML = later; }, 150 * components.length + 1000);
+        }
     }
 """
 
 
-def single_job(job_id: str) -> str:
+def single_job(job_id: str, people_slot: PeopleSlot = NO_PEOPLE) -> str:
     if job_id not in JOBS:
         return (
             f'{HEAD}{NAVIGATION}<main><p>Unable to load the page</p><p>Job id provided may not be '
             'valid or the job posting has been removed.</p></main>'
         )
     # The pills link to the job selected on the search panel, to the bare origin here
-    job = job_details(job_id, company_bio=True).replace(
+    job = job_details(job_id, MORE_JOBS.format(job_id), people_slot).replace(
         f'href="{escape(PILL_HREF.format(job_id))}"', f'href="{ORIGIN_HREF}"'
     )
     return (

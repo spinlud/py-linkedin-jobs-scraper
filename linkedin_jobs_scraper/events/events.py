@@ -45,6 +45,16 @@ class EventNotFound(NamedTuple):
     job_id: str = ''
 
 
+class HiringTeamMember(NamedTuple):
+    """A person LinkedIn shows as part of the hiring team of a job."""
+
+    name: str = ''
+    headline: str = ''
+    profile_link: str = ''
+    connection_degree: str = ''
+    role: str = ''
+
+
 class EventData(NamedTuple):
     query: str = ''
     location: str = ''
@@ -71,6 +81,18 @@ class EventData(NamedTuple):
     # ruff: ignore[RUF012] a NamedTuple default cannot be a ClassVar; records pass their own list
     benefits: list[str] = []
     reposted: bool = False
+    is_verified: bool = False
+    is_promoted: bool = False
+    is_actively_reviewing: bool | None = None  # None when unknown
+    is_early_applicant: bool | None = None  # None when unknown
+    company_industry: str = ''
+    company_followers: str = ''
+    company_linkedin_members: str = ''
+    company_description: str = ''
+    # ruff: ignore[RUF012] a NamedTuple default cannot be a ClassVar; records pass their own list
+    job_post_benefits: list[str] = []
+    # ruff: ignore[RUF012] a NamedTuple default cannot be a ClassVar; records pass their own list
+    hiring_team: list[HiringTeamMember] = []
 
 
 class EventMetrics:

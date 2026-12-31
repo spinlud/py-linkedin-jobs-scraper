@@ -29,7 +29,7 @@ import re
 from urllib.parse import urlparse
 
 from linkedin_jobs_scraper import LinkedinScraper
-from linkedin_jobs_scraper.events import EventData, Events
+from linkedin_jobs_scraper.events import EventData, Events, HiringTeamMember
 from linkedin_jobs_scraper.filters import TimeFilters
 from linkedin_jobs_scraper.query import Query, QueryFilters, QueryOptions
 
@@ -41,6 +41,9 @@ LOCATION = os.environ.get('LOCATION', 'United Kingdom')
 RELATIVE_DATE = re.compile(r'(\bago\b|just now|^reposted\b)', re.IGNORECASE)
 ISO_DATE = re.compile(r'^\d{4}-\d{2}-\d{2}$')
 JOB_ID = re.compile(r'^\d{5,}$')
+FOLLOWERS = re.compile(r'^\d\S* followers?$')
+LINKEDIN_MEMBERS = re.compile(r'^\d\S* on LinkedIn$')
+CONNECTION_DEGREE = re.compile(r'^(1st|2nd|3rd)\+?$')
 
 records: list[EventData] = []
 metrics_seen: list[str] = []
@@ -137,6 +140,52 @@ def violations_for(data: EventData, seen_ids: set) -> list:
     if not isinstance(data.job_index, int) or data.job_index < 0:
         bad('job_index', 'not a non-negative int', data.job_index)
 
+    for name in ('is_verified', 'is_promoted', 'is_actively_reviewing', 'is_early_applicant'):
+        if not isinstance(getattr(data, name), bool):
+            bad(name, 'not a bool', getattr(data, name))
+
+    if '\n' in data.company_industry or '•' in data.company_industry:
+        bad('company_industry', 'sibling segments leaked in', data.company_industry)
+    if data.company_followers and not FOLLOWERS.match(data.company_followers):
+        bad('company_followers', 'not a follower count', data.company_followers)
+    if data.company_linkedin_members and not LINKEDIN_MEMBERS.match(data.company_linkedin_members):
+        bad(
+            'company_linkedin_members',
+            'not a count of members on LinkedIn',
+            data.company_linkedin_members,
+        )
+    if re.search(r'…\s*more$', data.company_description):
+        bad('company_description', 'expand toggle leaked in', data.company_description[-40:])
+
+    if not isinstance(data.job_post_benefits, list):
+        bad('job_post_benefits', 'not a list', data.job_post_benefits)
+    else:
+        for e in data.job_post_benefits:
+            if not isinstance(e, str) or not e.strip():
+                bad('job_post_benefits', 'blank or non-string entry', e)
+
+    # These are real people: a violation names the member's position, never what it holds
+    if not isinstance(data.hiring_team, list):
+        bad('hiring_team', 'not a list', type(data.hiring_team).__name__)
+    else:
+        for position, member in enumerate(data.hiring_team):
+            where = f'member {position}'
+            if not isinstance(member, HiringTeamMember):
+                bad('hiring_team', 'not a HiringTeamMember', where)
+                continue
+            if not member.name.strip():
+                bad('hiring_team', 'empty name', where)
+            if member.connection_degree and not CONNECTION_DEGREE.match(member.connection_degree):
+                bad('hiring_team', 'not a connection degree', where)
+            profile = urlparse(member.profile_link)
+            if member.profile_link and (
+                profile.scheme != 'https'
+                or not profile.netloc.endswith('linkedin.com')
+                or not profile.path.startswith('/in/')
+                or profile.query
+            ):
+                bad('hiring_team', 'not a clean /in/ profile url', where)
+
     return v
 
 
@@ -193,9 +242,19 @@ for f in (
     'date',
     'date_text',
     'insights',
+    'is_verified',
+    'is_promoted',
+    'is_actively_reviewing',
+    'is_early_applicant',
+    'company_industry',
+    'company_followers',
+    'company_linkedin_members',
+    'company_description',
+    'job_post_benefits',
+    'hiring_team',
 ):
     filled = sum(1 for r in records if getattr(r, f))
-    print(f'  {f:<18} {filled}/{len(records)}', flush=True)
+    print(f'  {f:<24} {filled}/{len(records)}', flush=True)
 
 ids = [r.job_id for r in records]
 print('\n--- uniqueness / ordering ---', flush=True)
@@ -207,6 +266,9 @@ print('  date_text values:', sorted({r.date_text for r in records})[:15], flush=
 print('  insights samples:', flush=True)
 for r in records[:6]:
     print('     ', r.insights, flush=True)
+print('  company_industry values:', sorted({r.company_industry for r in records})[:15], flush=True)
+print('  job_post_benefits samples:', [r.job_post_benefits for r in records[:6]], flush=True)
+print('  hiring_team sizes:', [len(r.hiring_team) for r in records], flush=True)
 
 if APPLY_LINK:
     print('  apply_link values:', flush=True)

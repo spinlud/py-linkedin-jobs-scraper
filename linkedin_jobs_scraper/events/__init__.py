@@ -1,4 +1,12 @@
-from .events import EventBegin, EventData, EventMetrics, EventNotFound, Events, EventSession
+from .events import (
+    EventBegin,
+    EventData,
+    EventMetrics,
+    EventNotFound,
+    Events,
+    EventSession,
+    HiringTeamMember,
+)
 
 __all__ = [
     'EventBegin',
@@ -7,4 +15,5 @@ __all__ = [
     'EventNotFound',
     'EventSession',
     'Events',
+    'HiringTeamMember',
 ]

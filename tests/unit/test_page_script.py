@@ -163,15 +163,25 @@ ANCHOR = {
     'href': 'https://www.linkedin.com/company/lexroom/life',
     'label': '',
 }
+PERSON = {
+    'texts': ['Ada Example', '• 3rd+', 'Founding AI Engineer', ''],
+    'link': 'https://www.linkedin.com/in/ada-example/',
+}
+PEOPLE_GROUP = {'heading': 'Meet the hiring team', 'members': [PERSON]}
 DETAILS = {
     'job_id': '4438239210',
     'top_texts': ['Lexroom', 'Junior Software Engineer'],
     'anchors': [ANCHOR],
     'button_labels': ['Easy Apply to this job'],
+    'image_labels': ['Verified job'],
     'company_img': '',
     'description_text': 'About the job',
     'description_html': '<h2>About the job</h2>',
+    'about_texts': ['About the job'],
     'company_texts': [],
+    'company_description_text': '',
+    'people_settled': True,
+    'people_groups': [PEOPLE_GROUP],
 }
 
 
@@ -195,10 +205,47 @@ def test_job_details_name_their_wrong_field(field: str) -> None:
         read_job_details({**DETAILS, field: None})
 
 
+@pytest.mark.parametrize('field', DETAILS)
+def test_job_details_name_their_missing_field(field: str) -> None:
+    answer = {key: value for key, value in DETAILS.items() if key != field}
+    with pytest.raises(PageAnswerError, match=f'^{field}: missing'):
+        read_job_details(answer)
+
+
 @pytest.mark.parametrize('field', ANCHOR)
 def test_job_details_name_the_wrong_field_of_an_anchor(field: str) -> None:
     with pytest.raises(PageAnswerError, match=f'^{field}: '):
         read_job_details({**DETAILS, 'anchors': [ANCHOR, {**ANCHOR, field: None}]})
+
+
+@pytest.mark.parametrize('field', PEOPLE_GROUP)
+def test_job_details_name_the_wrong_field_of_a_group_of_people(field: str) -> None:
+    with pytest.raises(PageAnswerError, match=f'^{field}: '):
+        read_job_details(
+            {**DETAILS, 'people_groups': [PEOPLE_GROUP, {**PEOPLE_GROUP, field: None}]}
+        )
+
+
+@pytest.mark.parametrize('field', PERSON)
+def test_job_details_name_the_wrong_field_of_a_person(field: str) -> None:
+    group = {**PEOPLE_GROUP, 'members': [PERSON, {**PERSON, field: None}]}
+    with pytest.raises(PageAnswerError, match=f'^{field}: '):
+        read_job_details({**DETAILS, 'people_groups': [group]})
+
+
+@pytest.mark.parametrize('field', [*PEOPLE_GROUP, *PERSON])
+def test_job_details_name_the_missing_field_of_people(field: str) -> None:
+    person = {key: value for key, value in PERSON.items() if key != field}
+    group = {**PEOPLE_GROUP, 'members': [person]}
+    group = {key: value for key, value in group.items() if key != field}
+    with pytest.raises(PageAnswerError, match=f'^{field}: missing'):
+        read_job_details({**DETAILS, 'people_groups': [group]})
+
+
+@pytest.mark.parametrize('settled', [0, 1, 'true'])
+def test_whether_people_settled_is_a_boolean(settled: object) -> None:
+    with pytest.raises(PageAnswerError, match=r'^people_settled: expected a boolean'):
+        read_job_details({**DETAILS, 'people_settled': settled})
 
 
 def test_an_svg_anchor_names_its_link() -> None:

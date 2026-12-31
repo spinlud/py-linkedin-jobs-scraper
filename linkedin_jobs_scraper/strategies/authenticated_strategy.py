@@ -249,8 +249,8 @@ READ_JOB_CARD_SCRIPT = r"""([selector, jobId]) => {
     };
 }"""
 
-# Whether a link goes to a company's page. The details hold no key for "About the company", so
-# its link is what tells that section apart, wherever LinkedIn's own markup puts it.
+# Whether a link goes to a company's page: what tells the company's bio from the posting, and
+# "About the company" from the other sections when it does not carry its key
 IS_COMPANY_LINK = r"""
     const isCompanyLink = a => {
         try {
@@ -316,9 +316,15 @@ FIND_ABOUT_THE_JOB = (
 # Collects the raw pieces of a job's detail components for `parse_job_details`, on the search
 # panel and on the single job page alike: the "About the job" section, the "About the company"
 # section, and the top card, which is what precedes "About the job" in its column. "About the
-# company" is the section, after "About the job", around the first company link outside a
-# posting box (a bio's own links are inside one): its nearest container with a heading that
-# does not hold "About the job" too. Returns null until "About the job" is there.
+# company" carries a key made of the job's id. Without it, it is the section, after "About the
+# job", around the first company link outside a posting box (a bio's own links are inside one):
+# its nearest container with a heading that does not hold "About the job" too. Returns null
+# until "About the job" is there.
+#
+# The slot of the people one can reach out to is keyed by the job's id and lies above "About the
+# job", yet it says nothing about the job itself: what it holds is returned apart, and left out of
+# the top card. It is settled once it holds text, or is left with no children; before that it is
+# absent, or a skeleton without text.
 READ_JOB_DETAILS_SCRIPT = (
     r"""(jobId) => {"""
     + FIND_ABOUT_THE_JOB
@@ -332,6 +338,13 @@ READ_JOB_DETAILS_SCRIPT = (
     const {section: about, column} = found;
 
     const findCompany = () => {
+        const keyed = column.querySelector(
+            `[componentkey="JobDetails_AboutTheCompany_${jobId}"]`);
+
+        if (keyed) {
+            return keyed;
+        }
+
         const link = Array.from(column.querySelectorAll('a[href]')).find(a =>
             !about.contains(a)
             && (about.compareDocumentPosition(a) & Node.DOCUMENT_POSITION_FOLLOWING)
@@ -344,12 +357,75 @@ READ_JOB_DETAILS_SCRIPT = (
     };
 
     const company = findCompany();
+    const people = document.querySelector(
+        `[componentkey="JobDetailsPeopleWhoCanHelpSlot_${jobId}"]`);
     const above = selector => Array.from(column.querySelectorAll(selector))
-        .filter(e => about.compareDocumentPosition(e) & Node.DOCUMENT_POSITION_PRECEDING);
+        .filter(e => (about.compareDocumentPosition(e) & Node.DOCUMENT_POSITION_PRECEDING)
+            && !(people && people.contains(e)));
     const img = above('img')[0];
     // The posting itself; the rest of the component is its heading and sections such as
     // "Benefits found in job post"
     const description = about.querySelector('[data-testid="expandable-text-box"]') || about;
+    const companyBox = company
+        ? company.querySelector('[data-testid="expandable-text-box"]')
+        : null;
+
+    const hasText = e => (e.innerText || '').trim() !== '';
+
+    const isProfileLink = a => {
+        try {
+            return new URL(a.href, location.href).pathname.startsWith('/in/');
+        } catch (e) {
+            return false;
+        }
+    };
+
+    const profileLinks = root => [root, ...root.querySelectorAll('a[href]')]
+        .filter(isProfileLink)
+        .map(a => a.href);
+
+    // "Message" and "Show all", as opposed to a link or button wrapping a person's card
+    const isInControl = e => {
+        const control = e.closest('a[href], button');
+        return Boolean(control) && !isProfileLink(control) && !control.querySelector('figure');
+    };
+
+    // The people of an element below a group's heading. A person has one figure, with or without
+    // a photo, and at most one profile: an element with more of either holds several people.
+    const readMembers = root => {
+        const links = profileLinks(root);
+        const profiles = new Set(links.map(link => new URL(link).pathname));
+
+        if (profiles.size > 1 || root.querySelectorAll('figure').length > 1) {
+            return Array.from(root.children).flatMap(readMembers);
+        }
+
+        const texts = Array.from(root.querySelectorAll('p'))
+            .filter(e => !isInControl(e))
+            .map(e => e.innerText || '');
+
+        return texts.some(text => text.trim()) ? [{texts, link: links[0] || ''}] : [];
+    };
+
+    // A group is a container that starts with its heading, a paragraph; each further paragraph
+    // directly inside it starts another group
+    const readGroups = root => {
+        const [first, ...rest] = root.children;
+
+        if (!first || first.tagName !== 'P' || !hasText(first) || rest.length === 0) {
+            return Array.from(root.children).flatMap(readGroups);
+        }
+
+        const groups = [];
+        for (const child of root.children) {
+            if (child.tagName !== 'P') {
+                groups[groups.length - 1].members.push(...readMembers(child));
+            } else if (hasText(child)) {
+                groups.push({heading: child.innerText, members: []});
+            }
+        }
+        return groups;
+    };
 
     return {
         job_id: jobId,
@@ -360,14 +436,21 @@ READ_JOB_DETAILS_SCRIPT = (
             label: e.getAttribute('aria-label') || '',
         })),
         button_labels: above('button[aria-label]').map(e => e.getAttribute('aria-label')),
+        image_labels: above('[role="img"][aria-label]').map(e => e.getAttribute('aria-label')),
         company_img: img ? (img.getAttribute('src') || '') : '',
         description_text: description.innerText || '',
         description_html: description.innerHTML || '',
+        about_texts: Array.from(about.querySelectorAll('h1, h2, h3, h4, h5, h6, p'))
+            .filter(e => !description.contains(e) && !e.contains(description))
+            .map(e => e.innerText || ''),
         company_texts: company
             ? Array.from(company.querySelectorAll('p, span'))
-                .filter(e => e.children.length === 0)
+                .filter(e => e.children.length === 0 && !(companyBox && companyBox.contains(e)))
                 .map(e => e.innerText || '')
             : [],
+        company_description_text: companyBox ? companyBox.innerText || '' : '',
+        people_settled: Boolean(people) && (people.children.length === 0 || hasText(people)),
+        people_groups: people ? readGroups(people) : [],
     };
 }"""
 )
@@ -1600,9 +1683,11 @@ class AuthenticatedStrategy:
         and on the single job page alike.
 
         The components stream in: "About the job" first renders as an empty placeholder, and
-        "About the company" may follow later still. The details are read once the description
-        holds text and the company section has rendered; a job whose company section never
-        renders is read without it when the wait runs out.
+        "About the company" may follow later still, and so may the people one can reach out to,
+        whose slot is a skeleton until it is filled or emptied. The details are read once the
+        description and the company section hold text and the people slot has settled; when the
+        wait runs out before that, the latest read holding a description is returned as it is,
+        its `people_settled` telling whether the slot had settled.
 
         :param page: Page
         :param job_id: str
@@ -1624,7 +1709,8 @@ class AuthenticatedStrategy:
             raw = read_job_details(answer) if answer else None
 
             if raw and raw['top_texts'] and parse_job_details(raw, datetime.now()).description:
-                if raw['company_texts']:
+                company_rendered = any(text.strip() for text in raw['company_texts'])
+                if company_rendered and raw['people_settled']:
                     return raw
                 partial = raw
 
@@ -2241,6 +2327,9 @@ class AuthenticatedStrategy:
             debug(tag, await AuthenticatedStrategy._describe_page(page))
             return
 
+        if not raw['people_settled']:
+            warn(tag, f'The people of job {job_id} did not load, its hiring team is unknown')
+
         details = parse_job_details(raw, datetime.now())
         data = details.event_data()._replace(
             apply_link=await AuthenticatedStrategy._resolve_apply_link(tag, page, details)
@@ -2409,6 +2498,9 @@ class AuthenticatedStrategy:
                 metrics.skipped += 1
                 processed_ids.add(job_id)
                 return 'skipped'
+
+            if not raw_details['people_settled']:
+                warn(tag, f'The people of job {job_id} did not load, its hiring team is unknown')
 
             data = job.event_data(
                 query=query.query, location=location, job_index=job_index, details=details
