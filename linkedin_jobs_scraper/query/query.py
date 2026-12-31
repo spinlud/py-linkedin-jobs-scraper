@@ -1,7 +1,13 @@
 from typing import TypeVar
 from urllib.parse import urlparse
 
-from ..filters import ExperienceLevelFilters, OnSiteOrRemoteFilters, TimeFilters, TypeFilters
+from ..filters import (
+    ExperienceLevelFilters,
+    OnSiteOrRemoteFilters,
+    PostSortFilters,
+    TimeFilters,
+    TypeFilters,
+)
 from ..utils.url import get_query_params
 
 F = TypeVar('F')
@@ -226,3 +232,69 @@ class Query(_Base):
             )
 
         self.options.validate()
+
+
+class PostQueryFilters(_Base):
+    def __init__(
+        self,
+        time: TimeFilters | None = None,
+        sort_by: PostSortFilters = PostSortFilters.LATEST,
+        job_posts_only: bool = True,
+        author_title: str | None = None,
+        author_company_id: str | list[str] | None = None,
+    ):
+
+        super().__init__()
+
+        self.time = time
+        self.sort_by = sort_by
+        self.job_posts_only = job_posts_only
+        self.author_title = author_title
+        self.author_company_id = QueryFilters.process_filter(author_company_id)
+
+    def validate(self) -> None:
+        if self.time is not None and not isinstance(self.time, TimeFilters):
+            raise ValueError('Parameter time must be of type TimeFilters')
+
+        if not isinstance(self.sort_by, PostSortFilters):
+            raise ValueError('Parameter sort_by must be of type PostSortFilters')
+
+        if not isinstance(self.job_posts_only, bool):
+            raise ValueError('Parameter job_posts_only must be a boolean')
+
+        if self.author_title is not None and (
+            not isinstance(self.author_title, str) or len(self.author_title.strip()) == 0
+        ):
+            raise ValueError('Parameter author_title must be a non-empty string')
+
+        if any(
+            not isinstance(e, str) or not e.isascii() or not e.isdigit()
+            for e in self.author_company_id
+        ):
+            raise ValueError(
+                'Parameter author_company_id must be a numeric string or a list of numeric strings'
+            )
+
+
+class PostQuery(_Base):
+    """A search of LinkedIn's posts. No filters means the default ones, not an unfiltered search."""
+
+    def __init__(self, query: str, limit: int = 25, filters: PostQueryFilters | None = None):
+        super().__init__()
+
+        self.query = query
+        self.limit = limit
+        self.filters = filters if filters is not None else PostQueryFilters()
+
+    def validate(self) -> None:
+        if not isinstance(self.query, str) or len(self.query.strip()) == 0:
+            raise ValueError('Parameter query must be a string holding search keywords')
+
+        # Python counts true and false among the integers
+        if not isinstance(self.limit, int) or isinstance(self.limit, bool) or self.limit < 0:
+            raise ValueError('Parameter limit must be a positive integer')
+
+        if not isinstance(self.filters, PostQueryFilters):
+            raise ValueError('Parameter filters must be of type PostQueryFilters')
+
+        self.filters.validate()

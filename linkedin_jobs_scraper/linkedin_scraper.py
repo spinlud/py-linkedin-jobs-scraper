@@ -1,4 +1,5 @@
 import asyncio
+import json
 import traceback
 from collections.abc import AsyncIterator, Callable, Sequence
 from contextlib import asynccontextmanager
@@ -18,13 +19,13 @@ from .exceptions import (
     ProxyAuthenticationError,
     UnresolvedLocationError,
 )
-from .filters import EMPLOYMENT_TYPE_FACET, EXPERIENCE_FACET, WORKPLACE_FACET
+from .filters import EMPLOYMENT_TYPE_FACET, EXPERIENCE_FACET, WORKPLACE_FACET, TimeFilters
 from .login import ensure_session
-from .query import Location, Query, QueryFilters, QueryOptions
+from .query import Location, PostQuery, Query, QueryFilters, QueryOptions
 from .strategies import AuthenticatedStrategy
 from .utils.browser import BrowserOptions, Page, navigate, open_browser
 from .utils.browser_errors import BROWSER_ERRORS
-from .utils.constants import HOME_URL, JOBS_SEARCH_RESULTS_URL
+from .utils.constants import CONTENT_SEARCH_RESULTS_URL, HOME_URL, JOBS_SEARCH_RESULTS_URL
 from .utils.event_loop import require_no_running_loop
 from .utils.location_picker import is_worldwide
 from .utils.logger import debug, error, info, warn
@@ -42,6 +43,13 @@ from .utils.url import get_job_id, get_query_params
 # The arity depends on the event, and is checked when a callback is registered. A callback
 # that returns an awaitable, a coroutine function among them, is awaited.
 Callback: TypeAlias = Callable[..., object]  # type: ignore[explicit-any]  # no one signature
+
+# Values of the Content search's datePosted parameter, which ANY leaves out
+POST_TIME_VALUES = {
+    TimeFilters.DAY: 'past-24h',
+    TimeFilters.WEEK: 'past-week',
+    TimeFilters.MONTH: 'past-month',
+}
 
 
 class Listener(TypedDict):
@@ -167,6 +175,7 @@ class LinkedinScraper:
 
         self._emitter: dict[Events, list[Listener]] = {
             Events.DATA: [],
+            Events.POST_DATA: [],
             Events.ERROR: [],
             Events.METRICS: [],
             Events.BEGIN: [],
@@ -293,6 +302,41 @@ class LinkedinScraper:
 
         parsed = parsed._replace(query=urlencode(params))
         return parsed.geturl()
+
+    @staticmethod
+    def _build_posts_url(query: PostQuery) -> str:
+        """
+        Build content search url from a post query
+        :param query: PostQuery
+        :return: str
+        """
+
+        tag = f'[{query.query}]'
+        filters = query.filters
+        params: dict[str, str] = {}
+
+        # LinkedIn takes a list as compact JSON, and the author's title as plain text
+        if filters.job_posts_only:
+            params['contentType'] = '["jobs"]'
+
+        if filters.sort_by.value:
+            params['sortBy'] = f'["{filters.sort_by.value}"]'
+
+        if filters.time in POST_TIME_VALUES:
+            params['datePosted'] = POST_TIME_VALUES[filters.time]
+
+        if filters.author_title is not None:
+            params['authorJobTitle'] = filters.author_title
+
+        if filters.author_company_id:
+            params['authorCompany'] = json.dumps(filters.author_company_id, separators=(',', ':'))
+
+        if params:
+            params['origin'] = 'FACETED_SEARCH'
+            debug(tag, 'Applied post filters', params)
+
+        params = {'keywords': query.query, **params}
+        return urlparse(CONTENT_SEARCH_RESULTS_URL)._replace(query=urlencode(params)).geturl()
 
     async def _emit_refreshed_session(self, page: Page) -> None:
         """
@@ -576,6 +620,7 @@ class LinkedinScraper:
 
         if event in (
             Events.DATA,
+            Events.POST_DATA,
             Events.ERROR,
             Events.METRICS,
             Events.SESSION_REFRESHED,

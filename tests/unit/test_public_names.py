@@ -7,6 +7,7 @@ PUBLIC_NAMES = {
         'EventData',
         'EventMetrics',
         'EventNotFound',
+        'EventPostData',
         'EventSession',
         'Events',
         'HiringTeamMember',
@@ -25,11 +26,19 @@ PUBLIC_NAMES = {
         'EXPERIENCE_FACET',
         'ExperienceLevelFilters',
         'OnSiteOrRemoteFilters',
+        'PostSortFilters',
         'TimeFilters',
         'TypeFilters',
         'WORKPLACE_FACET',
     },
-    'linkedin_jobs_scraper.query': {'Location', 'Query', 'QueryFilters', 'QueryOptions'},
+    'linkedin_jobs_scraper.query': {
+        'Location',
+        'PostQuery',
+        'PostQueryFilters',
+        'Query',
+        'QueryFilters',
+        'QueryOptions',
+    },
 }
 
 
