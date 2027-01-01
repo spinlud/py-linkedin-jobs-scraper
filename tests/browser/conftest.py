@@ -181,3 +181,12 @@ def _fixed_clock(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(authenticated_strategy, 'datetime', FixedClock)
     monkeypatch.setattr(posts_strategy, 'datetime', FixedClock)
+
+
+@pytest.fixture(autouse=True)
+def _short_waits_for_posts(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The fake LinkedIn answers a scroll at once, so the end of its results is soon certain."""
+    monkeypatch.setattr(posts_strategy, 'SCROLL_TIMEOUT', 0.8)
+    monkeypatch.setattr(posts_strategy, 'SCROLL_QUIET_PERIOD', 0.3)
+    monkeypatch.setattr(posts_strategy, 'RETRY_SCROLL_PAUSE', 0.1)
+    monkeypatch.setattr(posts_strategy, 'THROTTLE_BACKOFF_DELAYS', (0.1, 0.2, 0.3))

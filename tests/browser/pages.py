@@ -714,6 +714,65 @@ def posts(*cards: str) -> tuple[str, ...]:
     )
 
 
+# The request the page makes for more posts once the end of its list comes into view
+PAGINATION_PATH = '/flagship-web/rsc-action/actions/pagination'
+
+
+def numbered_post(number: int, written_at: str = '2026-11-20T09:30:15') -> str:
+    """A card whose key, author and text carry number, of a post written at written_at"""
+    return post_card(
+        f'update-card-focusn{number}',
+        token(1, snowflake(written_at) + number),
+        post_author(f'/in/author-{number}/', f'Author {number}', '', '<span>3d</span>')
+        + post_body(f'Post {number}'),
+        ('1', '1', '1'),
+    )
+
+
+# Asks for the next batch each time the end of the list comes into view of the workspace, and not
+# again while it stays there. What is refused leaves the list as it was. A virtualized list keeps
+# only its last batch, over the space the others took.
+SCROLL_FOR_POSTS = f"""
+<script>
+    const workspace = document.querySelector('#workspace');
+    const list = workspace.querySelector('[data-testid="lazy-column"]');
+    const isVirtualized = list.hasAttribute('data-virtualized');
+    let batch = 1;
+    let isAsking = false;
+    new IntersectionObserver(async entries => {{
+        if (!entries.at(-1).isIntersecting || isAsking) {{
+            return;
+        }}
+        isAsking = true;
+        const response = await fetch('{PAGINATION_PATH}', {{
+            method: 'POST', body: JSON.stringify({{batch}}),
+        }});
+        const cards = response.ok ? await response.text() : '';
+        if (cards) {{
+            batch += 1;
+            if (isVirtualized) {{
+                list.style.paddingTop = `${{list.scrollHeight}}px`;
+                list.replaceChildren();
+            }}
+            list.insertAdjacentHTML('beforeend', cards);
+        }}
+        isAsking = false;
+    }}, {{root: workspace}}).observe(workspace.querySelector('#end'));
+</script>
+"""
+
+
+def scrollable_posts(*cards: str, is_virtualized: bool = False) -> tuple[str, ...]:
+    """A page of posts that scrolls in its workspace, as LinkedIn's does, and asks for more there"""
+    return (
+        f'{HEAD}<style>body {{ margin: 0 }} #workspace {{ height: 600px; overflow: scroll }}'
+        '[role="listitem"] { height: 700px }</style>'
+        f'{NAVIGATION}<main id="workspace"><div data-testid="lazy-column"'
+        f'{" data-virtualized" if is_virtualized else ""}>{"".join(cards)}</div>'
+        f'<div id="end" style="height: 1px"></div></main>{SCROLL_FOR_POSTS}',
+    )
+
+
 NO_POSTS = (
     f'{HEAD}{NAVIGATION}<main id="workspace"><h2>No results found</h2>'
     '<p>Try removing filters or rephrasing your search.</p>'
