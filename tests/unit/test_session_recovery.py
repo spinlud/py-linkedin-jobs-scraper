@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Awaitable, Callable
 
 import pytest
 
@@ -11,8 +12,8 @@ from linkedin_jobs_scraper.events import EventMetrics, Events
 from linkedin_jobs_scraper.exceptions import InvalidCookieException
 from linkedin_jobs_scraper.query import Query, QueryOptions
 from linkedin_jobs_scraper.strategies import AuthenticatedStrategy, authenticated_strategy
-from linkedin_jobs_scraper.strategies.authenticated_strategy import CardNotRendered
-from linkedin_jobs_scraper.utils.browser import Error
+from linkedin_jobs_scraper.strategies.authenticated_strategy import CardNotRendered, RunProgress
+from linkedin_jobs_scraper.utils.browser import Error, Page
 from tests.unit.test_job_events import FakePage, _scraper
 
 
@@ -134,3 +135,55 @@ class Promoted:
     """A job record that is not promoted, which is all the flow asks of it here."""
 
     promoted = False
+
+
+@pytest.mark.parametrize('method', ['_open_results', '_reopen_with_new_session'])
+@pytest.mark.parametrize('is_supplied', [True, False])
+def test_one_wait_decides_on_both_opens_of_a_results_page(
+    monkeypatch: pytest.MonkeyPatch, method: str, is_supplied: bool
+) -> None:
+    strategy = _strategy(monkeypatch, [])
+    asked: list[str] = []
+
+    async def posts_wait(_page: object) -> bool:
+        asked.append('posts')
+        return True
+
+    async def find_job_cards(_page: object, _script: str, selector: str, *_args: object) -> bool:
+        assert authenticated_strategy.Selectors.job_cards in selector
+        asked.append('jobs')
+        return True
+
+    async def open_and_wait(
+        _self: object, page: Page, _tag: str, _url: str, wait: Callable[[Page], Awaitable[bool]]
+    ) -> bool:
+        # The first open is refused once its wait has been asked
+        return await wait(page) and len(asked) == 2
+
+    monkeypatch.setattr(authenticated_strategy, 'run_script', find_job_cards)
+    monkeypatch.setattr(AuthenticatedStrategy, '_open_and_wait', open_and_wait)
+    monkeypatch.setattr(AuthenticatedStrategy, '_is_authenticated_session', answer_true)
+    monkeypatch.setattr(AuthenticatedStrategy, '_is_guest_page', answer_true)
+    monkeypatch.setattr(AuthenticatedStrategy, '_require_session', answer_true)
+    monkeypatch.setattr(authenticated_strategy, 'is_on_linkedin', answer_true)
+    monkeypatch.setattr(authenticated_strategy, 'wait_for_linkedin', answer_true)
+    monkeypatch.setattr(authenticated_strategy, 'navigate', answer_nothing)
+    monkeypatch.setattr(authenticated_strategy, 'delete_session_cookie', answer_nothing)
+
+    arguments: list[object] = [FakePage(), '[tag]', 'url', True]
+    if method == '_reopen_with_new_session':
+        arguments += [RunProgress(1), 'reason']
+    if is_supplied:
+        arguments.append(posts_wait)
+
+    assert asyncio.run(getattr(strategy, method)(*arguments)) is True
+    assert asked == ['posts' if is_supplied else 'jobs'] * 2
+
+
+def test_a_cleared_session_is_not_waited_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(AuthenticatedStrategy, '_is_authenticated_session', answer_false)
+
+    async def results_wait(_page: object) -> bool:
+        raise AssertionError('waited')
+
+    assert asyncio.run(AuthenticatedStrategy._has_results(FakePage(), results_wait)) is False  # type: ignore[arg-type]  # a fake page

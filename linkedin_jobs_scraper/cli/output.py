@@ -1,9 +1,10 @@
-"""Output writers for scraped job data.
+"""Output writers for scraped jobs and posts.
 
 The CLI drives a writer through a small lifecycle: begin() opens the destination,
-write(event_data) is called once per DATA event as it streams in, and end() closes
+write(event_data) is called once per DATA or POST_DATA event as it streams in, and end() closes
 the destination. One writer exists per output format behind a common interface, and
-create_writer() resolves the format and field selection from the parsed CliConfig.
+create_writer() resolves the format and field selection from the parsed CliConfig. What
+differs between the two kinds of record is described by an OutputSchema.
 """
 
 from __future__ import annotations
@@ -14,11 +15,12 @@ import os
 import re
 import shutil
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, TextIO
 from urllib.parse import urlsplit
 
-from ..events import EventData
+from ..events import EventData, EventPostData
 from .color import (
     ANSI_BLUE,
     ANSI_BOLD,
@@ -94,28 +96,81 @@ _FIELD_COLOR_PALETTE = (
 )
 
 
-def _build_field_colors() -> dict[str, str]:
+@dataclass(frozen=True)
+class OutputSchema:
+    """What the writers need to know about one kind of record."""
+
+    fields: tuple[str, ...]
+    default_table_fields: tuple[str, ...]
+    # Fields holding one URL each: a list of them has no single target to link to
+    hyperlink_fields: tuple[str, ...]
+    signature_colors: dict[str, str]
+    # What the vertical table calls a record
+    item_label: str
+    # The fields whose values together tell one section of the table from the next
+    section_key: tuple[str, ...]
+    default_vertical: bool
+
+
+_JOB_SCHEMA = OutputSchema(
+    fields=EventData._fields,
+    default_table_fields=TABLE_DEFAULT_FIELDS,
+    hyperlink_fields=HYPERLINK_FIELDS,
+    signature_colors=_SIGNATURE_FIELD_COLORS,
+    item_label='Job',
+    section_key=('query', 'location'),
+    default_vertical=False,
+)
+
+_POST_SCHEMA = OutputSchema(
+    fields=EventPostData._fields,
+    default_table_fields=(
+        'author_name',
+        'author_headline',
+        'date_text',
+        'text',
+        'job_links',
+        'link',
+    ),
+    hyperlink_fields=('link', 'author_link', 'reshared_author_link', 'reshared_link'),
+    signature_colors={
+        'author_name': ANSI_BOLD,
+        'author_headline': ANSI_GREEN,
+        'date_text': ANSI_MAGENTA,
+    },
+    item_label='Post',
+    section_key=('query',),
+    default_vertical=True,
+)
+
+_SCHEMAS = {'jobs': _JOB_SCHEMA, 'job': _JOB_SCHEMA, 'posts': _POST_SCHEMA}
+
+
+def _build_field_colors(schema: OutputSchema) -> dict[str, str]:
     """Assign a stable colour to every non-link field; link fields keep cyan elsewhere."""
     colors: dict[str, str] = {}
     palette_index = 0
-    for name in EventData._fields:
-        if name in HYPERLINK_FIELDS:
+    for name in schema.fields:
+        if name in schema.hyperlink_fields:
             continue
-        if name in _SIGNATURE_FIELD_COLORS:
-            colors[name] = _SIGNATURE_FIELD_COLORS[name]
+        if name in schema.signature_colors:
+            colors[name] = schema.signature_colors[name]
         else:
             colors[name] = _FIELD_COLOR_PALETTE[palette_index % len(_FIELD_COLOR_PALETTE)]
             palette_index += 1
     return colors
 
 
-# Per-field ANSI colours applied to table values. The hyperlink fields keep their own
+# Per-field ANSI colours applied to the table values of a job. The hyperlink fields keep their own
 # cyan styling instead of a colour from here.
-FIELD_COLORS = _build_field_colors()
+FIELD_COLORS = _build_field_colors(_JOB_SCHEMA)
 
 _WHITESPACE_RE = re.compile(r'\s+')
 # C0, DEL and C1: the characters a terminal may act on instead of printing.
 _CONTROL_CHARACTERS_RE = re.compile(r'[\x00-\x1f\x7f-\x9f]')
+# The same but for \t, \n, \v, \f and \r, which separate words.
+_CONTROL_CHARACTERS_BUT_WHITESPACE_RE = re.compile(r'[\x00-\x08\x0e-\x1f\x7f-\x9f]')
+_WHITESPACE_WITH_BREAK_RE = re.compile(r'\s*[\t-\r]\s*')
 
 
 class OutputConfigError(ValueError):
@@ -169,7 +224,8 @@ def resolve_format(config: CliConfig) -> str:
 
 def resolve_fields(config: CliConfig, output_format: str) -> list[str]:
     """Resolve the ordered list of fields to emit for the given format."""
-    available = list(EventData._fields)
+    schema = _SCHEMAS[config.subcommand]
+    available = list(schema.fields)
 
     if config.fields:
         for name in config.fields:
@@ -182,7 +238,7 @@ def resolve_fields(config: CliConfig, output_format: str) -> list[str]:
         return available
 
     if output_format == 'table':
-        return list(TABLE_DEFAULT_FIELDS)
+        return list(schema.default_table_fields)
 
     return available
 
@@ -202,11 +258,11 @@ def _use_hyperlinks() -> bool:
 def _hyperlink(url: str, label: str) -> str:
     """Wrap a label in an OSC 8 hyperlink pointing at url.
 
-    Control characters that would corrupt the escape envelope are stripped from the
+    Control characters, which could end the escape envelope early, are stripped from the
     target. The escape bytes are zero-width, so this must be applied after any width
     computation to keep column alignment intact.
     """
-    target = url.replace('\x1b', '').replace('\n', '').replace('\r', '')
+    target = _CONTROL_CHARACTERS_RE.sub('', url)
     return f'\x1b]8;;{target}\x1b\\{label}\x1b]8;;\x1b\\'
 
 
@@ -233,7 +289,7 @@ class Writer:
         """Open the destination and emit any preamble."""
         raise NotImplementedError
 
-    def write(self, data: EventData) -> None:
+    def write(self, data: EventData | EventPostData) -> None:
         """Emit a single record."""
         raise NotImplementedError
 
@@ -269,7 +325,7 @@ class _FileBackedWriter(Writer):
             self._stream.close()
         self._stream = None
 
-    def _record(self, data: EventData) -> dict[str, object]:
+    def _record(self, data: EventData | EventPostData) -> dict[str, object]:
         """Project the event onto the selected fields with preprocessing applied."""
         source = data._asdict()
         return {name: _prepare_value(source[name], self._raw) for name in self._fields}
@@ -281,7 +337,7 @@ class JsonlWriter(_FileBackedWriter):
     def begin(self) -> None:
         self._open()
 
-    def write(self, data: EventData) -> None:
+    def write(self, data: EventData | EventPostData) -> None:
         assert self._stream is not None
         with self._spinner.pause():
             self._stream.write(json.dumps(self._record(data), ensure_ascii=False))
@@ -307,7 +363,7 @@ class JsonWriter(_FileBackedWriter):
         self._first = True
         self._stream.write('[')
 
-    def write(self, data: EventData) -> None:
+    def write(self, data: EventData | EventPostData) -> None:
         assert self._stream is not None
         text = json.dumps(self._record(data), ensure_ascii=False, indent=2)
         indented = '\n'.join('  ' + line for line in text.split('\n'))
@@ -343,7 +399,7 @@ class CsvWriter(_FileBackedWriter):
         self._csv_writer = csv.writer(self._stream)
         self._csv_writer.writerow(self._fields)
 
-    def write(self, data: EventData) -> None:
+    def write(self, data: EventData | EventPostData) -> None:
         assert self._csv_writer is not None
         record = self._record(data)
         row: list[object] = []
@@ -365,10 +421,24 @@ class CsvWriter(_FileBackedWriter):
         self._close()
 
 
-def _strip_control_characters(member: dict[str, str]) -> dict[str, str]:
-    """Drop from a hiring team member what could restyle the terminal or break out of a
-    hyperlink, as people write these strings themselves."""
-    return {name: _CONTROL_CHARACTERS_RE.sub('', value) for name, value in member.items()}
+def _strip_control_characters(value: object, keep_newlines: bool) -> object:
+    """Drop from a prepared value what could restyle the terminal or break out of a
+    hyperlink, as people write these strings themselves.
+
+    Tabs and line breaks become spaces, so that the words around them stay apart. With
+    keep_newlines the line breaks stay, as newlines. A hiring team member, who takes one line,
+    never keeps a newline.
+    """
+    if isinstance(value, str):
+        text = _CONTROL_CHARACTERS_BUT_WHITESPACE_RE.sub('', value)
+        if keep_newlines:
+            return re.sub(r'[\t\v\f]', ' ', re.sub(r'\r\n?', '\n', text))
+        return _WHITESPACE_WITH_BREAK_RE.sub(' ', text)
+    if isinstance(value, list):
+        return [_strip_control_characters(item, keep_newlines) for item in value]
+    if isinstance(value, dict):
+        return {name: _strip_control_characters(text, False) for name, text in value.items()}
+    return value
 
 
 def _member_label(member: dict[str, str]) -> str:
@@ -398,6 +468,7 @@ class TableWriter(Writer):
         use_color: bool,
         use_hyperlinks: bool,
         spinner: Spinner,
+        schema: OutputSchema = _JOB_SCHEMA,
     ) -> None:
         self._fields = fields
         self._raw = raw
@@ -405,19 +476,22 @@ class TableWriter(Writer):
         self._use_color = use_color
         self._use_hyperlinks = use_hyperlinks
         self._spinner = spinner
+        self._schema = schema
+        self._field_colors = _build_field_colors(schema)
         self._vertical = vertical
         self._widths: list[int] = []
         self._record_index = 0
-        self._current_section: tuple[str, str] | None = None
-        self._section_job_count = 0
+        self._current_section: tuple[object, ...] | None = None
+        self._section_item_count = 0
 
-    def _prepared(self, data: EventData) -> dict[str, object]:
+    def _prepared(self, data: EventData | EventPostData) -> dict[str, object]:
         source = data._asdict()
-        record = {name: _prepare_value(source[name], self._raw) for name in self._fields}
-        team = record.get(_HIRING_TEAM_FIELD)
-        if isinstance(team, list):
-            record[_HIRING_TEAM_FIELD] = [_strip_control_characters(member) for member in team]
-        return record
+        # The paragraphs of a raw text fit the vertical layout only: a row takes one line
+        keep_newlines = self._raw and self._vertical
+        return {
+            name: _strip_control_characters(_prepare_value(source[name], self._raw), keep_newlines)
+            for name in self._fields
+        }
 
     def _decorate(self, text: str) -> str:
         if self._use_color:
@@ -461,8 +535,8 @@ class TableWriter(Writer):
         self._compute_layout()
 
     def _begin_section(self) -> None:
-        """Open a new (query, location) section: in columnar mode reprint the header so
-        each section reads on its own. The inter-section margin is owned by Feedback,
+        """Open a new section, one per value of the schema's section key: in columnar mode
+        reprint the header so each section reads on its own. The inter-section margin is owned by Feedback,
         printed on stderr before the section's opener line."""
         if self._vertical:
             return
@@ -490,11 +564,11 @@ class TableWriter(Writer):
             return f'{ANSI_BOLD}{label}{ANSI_RESET}' + pad
         return self._fit(name, width)
 
-    def write(self, data: EventData) -> None:
-        section = (data.query, data.location)
+    def write(self, data: EventData | EventPostData) -> None:
+        section = tuple(getattr(data, name) for name in self._schema.section_key)
         if section != self._current_section:
             self._current_section = section
-            self._section_job_count = 0
+            self._section_item_count = 0
             self._record_index = 0
             self._begin_section()
 
@@ -514,21 +588,21 @@ class TableWriter(Writer):
         cells: list[str] = [str(self._record_index).rjust(INDEX_COLUMN_WIDTH)]
         for name, width in zip(self._fields, self._widths, strict=True):
             value = _stringify_cell(record[name])
-            if name in HYPERLINK_FIELDS and value and self._use_hyperlinks:
+            if name in self._schema.hyperlink_fields and value and self._use_hyperlinks:
                 # Keep the OSC 8 envelope around the visible label only, so the terminal's
                 # hyperlink underline does not extend across the column padding.
                 label = self._truncate(_compact_url(value), width)
                 pad = ' ' * max(width - len(label), 0)
                 styled = f'{ANSI_LINK}{label}{ANSI_RESET}' if self._use_color else label
                 cells.append(_hyperlink(value, styled) + pad)
-            elif name in HYPERLINK_FIELDS and value:
+            elif name in self._schema.hyperlink_fields and value:
                 cells.append(self._link_style(self._fit(value, width)))
-            elif self._use_color and name in FIELD_COLORS:
+            elif self._use_color and name in self._field_colors:
                 # Colour only the visible truncated text; keep the padding outside the
                 # escape envelope so alignment is unaffected.
                 label = self._truncate(value, width)
                 pad = ' ' * max(width - len(label), 0)
-                cells.append(f'{FIELD_COLORS[name]}{label}{ANSI_RESET}' + pad)
+                cells.append(f'{self._field_colors[name]}{label}{ANSI_RESET}' + pad)
             else:
                 cells.append(self._fit(value, width))
         with self._spinner.pause():
@@ -539,8 +613,8 @@ class TableWriter(Writer):
         return _hyperlink(url, rendered) if self._use_hyperlinks else rendered
 
     def _vertical_text(self, name: str, text: str) -> str:
-        if self._use_color and name in FIELD_COLORS and text:
-            return f'{FIELD_COLORS[name]}{text}{ANSI_RESET}'
+        if self._use_color and name in self._field_colors and text:
+            return f'{self._field_colors[name]}{text}{ANSI_RESET}'
         return text
 
     def _vertical_member(self, member: dict[str, str]) -> str:
@@ -554,9 +628,11 @@ class TableWriter(Writer):
     def _write_vertical(self, record: dict[str, object]) -> None:
         key_width = max(len(name) for name in self._fields)
         with self._spinner.pause():
-            if self._section_job_count > 0:
+            if self._section_item_count > 0:
                 print(flush=True)
-            print(self._decorate(f'── Job {self._record_index} ──'), flush=True)
+            print(
+                self._decorate(f'── {self._schema.item_label} {self._record_index} ──'), flush=True
+            )
             for name in self._fields:
                 value = record[name]
                 text = _stringify_cell(value)
@@ -564,12 +640,12 @@ class TableWriter(Writer):
                     # One member per line, aligned under the first.
                     line_break = '\n' + ' ' * (key_width + 2)
                     rendered = line_break.join(self._vertical_member(member) for member in value)
-                elif name in HYPERLINK_FIELDS and text:
+                elif name in self._schema.hyperlink_fields and text:
                     rendered = self._vertical_link(text)
                 else:
                     rendered = self._vertical_text(name, text)
                 print(f'{name.ljust(key_width)}: {rendered}', flush=True)
-        self._section_job_count += 1
+        self._section_item_count += 1
 
     def end(self) -> None:
         return None
@@ -579,6 +655,7 @@ def create_writer(config: CliConfig, spinner: Spinner) -> Writer:
     """Resolve format and fields from the config and construct the matching writer."""
     output_format = resolve_format(config)
     fields = resolve_fields(config, output_format)
+    schema = _SCHEMAS[config.subcommand]
 
     if output_format == 'jsonl':
         return JsonlWriter(fields, config.raw, config.out_path, spinner)
@@ -588,7 +665,14 @@ def create_writer(config: CliConfig, spinner: Spinner) -> Writer:
         return CsvWriter(fields, config.raw, config.out_path, spinner)
     if output_format == 'table':
         return TableWriter(
-            fields, config.raw, config.vertical, _use_color(config), _use_hyperlinks(), spinner
+            fields,
+            config.raw,
+            # Asking for fields asks for columns, where the default is not to have them
+            config.vertical or (schema.default_vertical and not config.fields),
+            _use_color(config),
+            _use_hyperlinks(),
+            spinner,
+            schema,
         )
 
     raise OutputConfigError(f"unsupported output format '{output_format}'")

@@ -36,6 +36,13 @@ class TypeFilters(Enum):
     VOLUNTEER = '272002'
 
 
+class PostSortFilters(Enum):
+    """Order of a list of posts: values of the sortBy parameter"""
+
+    TOP = ''  # LinkedIn's own order, which takes no parameter
+    LATEST = 'date_posted'
+
+
 # f_SAL facet ids, in the order their sections are serialized
 WORKPLACE_FACET = '225001'
 EXPERIENCE_FACET = '227001'

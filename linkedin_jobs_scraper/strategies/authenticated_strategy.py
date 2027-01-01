@@ -1201,18 +1201,19 @@ class AuthenticatedStrategy:
         return False
 
     @staticmethod
-    async def _has_results(page: Page) -> bool:
+    async def _has_results(page: Page, results_wait: Callable[[Page], Awaitable[bool]]) -> bool:
         """
         Wait for a page of results, giving up at once on a session LinkedIn has cleared
         :param page: Page
+        :param results_wait: callable returning whether the results rendered
         :return: bool
         """
 
         # A cleared cookie is a refusal on its own, and waiting the whole container timeout
         # out on a page that cannot render one only delays saying so
-        return await AuthenticatedStrategy._is_authenticated_session(
+        return await AuthenticatedStrategy._is_authenticated_session(page) and await results_wait(
             page
-        ) and await AuthenticatedStrategy._wait_for_container(page)
+        )
 
     async def _open_and_wait(
         self, page: Page, tag: str, url: str, wait: Callable[[Page], Awaitable[bool]]
@@ -1277,7 +1278,14 @@ class AuthenticatedStrategy:
 
         return False
 
-    async def _open_results(self, page: Page, tag: str, search_url: str, has_profile: bool) -> bool:
+    async def _open_results(
+        self,
+        page: Page,
+        tag: str,
+        search_url: str,
+        has_profile: bool,
+        results_wait: Callable[[Page], Awaitable[bool]] = _wait_for_container,
+    ) -> bool:
         """
         Open a page of results, authenticating once more if LinkedIn refuses
 
@@ -1297,10 +1305,15 @@ class AuthenticatedStrategy:
         :param tag: str
         :param search_url: str
         :param has_profile: bool
+        :param results_wait: callable returning whether the results rendered, on the first
+            open and on the one after authenticating again
         :return: bool True if the results list rendered
         """
 
-        if await self._open_and_wait(page, tag, search_url, AuthenticatedStrategy._has_results):
+        async def has_results(p: Page) -> bool:
+            return await AuthenticatedStrategy._has_results(p, results_wait)
+
+        if await self._open_and_wait(page, tag, search_url, has_results):
             return True
 
         # Distinguish the two, because "no jobs found" on its own sends debugging in the
@@ -1308,7 +1321,7 @@ class AuthenticatedStrategy:
         if await AuthenticatedStrategy._is_authenticated_session(
             page
         ) and not await AuthenticatedStrategy._is_guest_page(page):
-            warn(tag, 'The results page never rendered a job card or a results count, skip')
+            warn(tag, 'The results page never rendered its results, skip')
             debug(tag, await AuthenticatedStrategy._describe_page(page))
             return False
 
@@ -1344,9 +1357,7 @@ class AuthenticatedStrategy:
         if not await self._require_session(page, tag, has_profile):
             return False
 
-        if await self._open_and_wait(
-            page, tag, search_url, AuthenticatedStrategy._wait_for_container
-        ):
+        if await self._open_and_wait(page, tag, search_url, results_wait):
             return True
 
         if not await AuthenticatedStrategy._is_session_lost(page):
@@ -2582,6 +2593,7 @@ class AuthenticatedStrategy:
         has_profile: bool,
         progress: RunProgress,
         reason: str,
+        results_wait: Callable[[Page], Awaitable[bool]] = _wait_for_container,
     ) -> bool:
         """
         Rebuild a refused session and open the page again, while the recovery budget lasts
@@ -2591,6 +2603,7 @@ class AuthenticatedStrategy:
         :param has_profile: bool
         :param progress: RunProgress whose recovery budget is spent
         :param reason: str the warning that says why the session is rebuilt
+        :param results_wait: callable returning whether the results rendered
         :return: bool False when the budget is spent or the page does not open
         """
 
@@ -2602,7 +2615,7 @@ class AuthenticatedStrategy:
 
         # Every credential is tried again here, and the page is opened once more with
         # whatever session comes out of it
-        if not await self._open_results(page, tag, url, has_profile):
+        if not await self._open_results(page, tag, url, has_profile, results_wait):
             return False
 
         # A rebuilt session starts the streak over: the jobs before it may have failed on the

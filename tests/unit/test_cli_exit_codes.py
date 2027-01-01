@@ -1,8 +1,9 @@
-"""The exit code and the error lines of `lijs job` and `lijs jobs`, run through main() with a fake
-browser in place of Chrome. No network, no browser."""
+"""The exit code and the error lines of `lijs job`, `lijs jobs` and `lijs posts`, run through
+main() with a fake browser in place of Chrome. No network, no browser."""
 
 from __future__ import annotations
 
+import asyncio
 import importlib
 from pathlib import Path
 
@@ -12,8 +13,10 @@ from linkedin_jobs_scraper import login
 from linkedin_jobs_scraper.cli.args import CliConfig
 from linkedin_jobs_scraper.cli.events import Feedback
 from linkedin_jobs_scraper.config import Config
-from linkedin_jobs_scraper.events import EventData, EventNotFound, Events
+from linkedin_jobs_scraper.events import EventData, EventNotFound, EventPostData, Events
+from linkedin_jobs_scraper.filters import PostSortFilters
 from linkedin_jobs_scraper.linkedin_scraper import LinkedinScraper
+from linkedin_jobs_scraper.query import PostQuery
 from linkedin_jobs_scraper.strategies import authenticated_strategy
 from linkedin_jobs_scraper.utils.browser import Error
 
@@ -239,3 +242,87 @@ def test_jobs_with_an_interactive_login_that_could_not_check_the_profile_exits_1
     assert captured.out == ''
     assert captured.err == f'error: {login.CHECK_FAILED_MESSAGE}\n'
     assert opened == []
+
+
+class PostsSearch:
+    """Stands for the search of posts: records what was asked and emits the given events."""
+
+    def __init__(
+        self, monkeypatch: pytest.MonkeyPatch, *events: tuple[Events, EventPostData | str]
+    ) -> None:
+        self.queries: list[PostQuery] = []
+
+        def scrape_posts(scraper: LinkedinScraper, query: PostQuery) -> None:
+            self.queries.append(query)
+            for event, value in events:
+                asyncio.run(scraper._emit(event, value))
+
+        def scrape_job(*_args: object, **_kwargs: object) -> None:
+            raise AssertionError('a search of posts is not a job')
+
+        monkeypatch.setattr(LinkedinScraper, 'scrape_posts', scrape_posts)
+        monkeypatch.setattr(LinkedinScraper, 'scrape_job', scrape_job)
+
+
+def _posts(*flags: str) -> list[str]:
+    return ['posts', 'engineer', '--sort', 'top', '--no-color', *flags]
+
+
+def test_posts_are_searched_and_written(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    search = PostsSearch(
+        monkeypatch, (Events.POST_DATA, EventPostData(query='engineer', author_name='Ada Example'))
+    )
+
+    exit_code = main_module.main(_posts('-f', 'jsonl', '--fields', 'query,author_name'))
+    captured = capsys.readouterr()
+
+    assert exit_code == 0
+    assert captured.out == '{"query": "engineer", "author_name": "Ada Example"}\n'
+    assert 'job-posts-only sort=top' in captured.err
+    assert [(query.query, query.filters.sort_by) for query in search.queries] == [
+        ('engineer', PostSortFilters.TOP)
+    ]
+
+
+def test_posts_that_match_nothing_exit_0(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    PostsSearch(monkeypatch)
+
+    exit_code = main_module.main(_posts())
+    captured = capsys.readouterr()
+
+    assert exit_code == 0
+    assert captured.out == ''
+    assert _error_lines(captured.err) == []
+
+
+def test_posts_with_an_error_event_exit_1_and_keep_the_others(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    PostsSearch(
+        monkeypatch,
+        (Events.POST_DATA, EventPostData(author_name='Ada Example')),
+        (Events.ERROR, 'boom'),
+    )
+
+    exit_code = main_module.main(_posts())
+    captured = capsys.readouterr()
+
+    assert exit_code == 1
+    assert 'Ada Example' in captured.out
+    assert _error_lines(captured.err) == ['❌ error: boom']
+
+
+def test_posts_with_an_unknown_field_exit_2_before_a_search(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    search = PostsSearch(monkeypatch)
+
+    exit_code = main_module.main(_posts('--fields', 'title'))
+
+    assert exit_code == 2
+    assert "unknown field 'title'" in capsys.readouterr().err
+    assert search.queries == []

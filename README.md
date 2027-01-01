@@ -4,6 +4,7 @@
 * 🔑 **Session management**: long running session with auto recovery
 * 🐢 **Adaptive rate limiting**: auto adjust scraping speed to avoid rate limiting
 * 📄 **Fields parser**: `job_id`, `link`, `apply_link`, `title`, `company`, `company_link`, `company_employee_count`, `company_img_link`, `place`, `description`, `description_html`, `date`, `date_text`, `insights`, `salary`, `is_easy_apply`, `applicant_count`, `benefits`, `reposted`, `is_verified`, `is_promoted`, `is_actively_reviewing`, `is_early_applicant`, `company_industry`, `company_followers`, `company_linkedin_members`, `company_description`, `job_post_benefits`, `hiring_team`
+* 📣 **Hiring posts**: search the posts where people announce open roles, with their author and links
 * 🔍 **Filters**: date posted, employment type, experience level, workplace type, Easy Apply, under 10 applicants, verified, company
 * 📡 **Events hooks**: data, metrics, errors
 * 🚀 **Headless support**: can run in background
@@ -48,6 +49,7 @@
 * [Usage](#usage)
   * [CLI](#cli)
   * [Programmatic](#programmatic)
+  * [Searching hiring posts](#searching-hiring-posts)
   * [Pinning a location by geoId](#pinning-a-location-by-geoid)
 * [Authentication](#authentication)
 * [Adaptive rate limiting](#adaptive-rate-limiting)
@@ -142,6 +144,28 @@ lijs job 3690634839
 lijs job https://www.linkedin.com/jobs/view/3690634839 --apply-link
 ```
 
+#### `posts`
+Search LinkedIn's posts for people announcing open roles:
+
+```shell script
+lijs posts "software engineer" --limit 50
+lijs posts "data scientist" --time week --author-title Recruiter --author-company-id 1001,1002
+lijs posts "join my team" --all-posts --sort top -f jsonl
+```
+
+- Positional `query` — the search keywords. Required.
+- `--limit N` — maximum posts to scrape (default `25`); `0` for as many as there are, up to 500.
+- `--sort {latest,top}` — newest first, or what LinkedIn ranks first (default `latest`).
+- `--time {any,day,week,month}` — date posted.
+- `--all-posts` — search every post. By default only those LinkedIn classifies as "Job posts" are
+  searched.
+- `--author-title TITLE` — job title of the author, such as `Recruiter` or `CTO`.
+- `--author-company-id ID` (repeatable or comma-separated) — LinkedIn id of the company the author
+  works at. An empty or non-numeric id is refused.
+
+There is no location filter. See [Searching hiring posts](#searching-hiring-posts) for this and the
+other limits of the search, and for the fields of a post.
+
 #### `login`
 
 ```shell script
@@ -157,7 +181,7 @@ removed again if the sign in fails, times out, the browser is closed or the comm
 
 #### Driver flags
 
-Shared by `jobs` and `job`: `--no-headless`, `--slow-mo SECONDS`, `--no-adaptive-slow-mo`,
+Shared by `jobs`, `job` and `posts`: `--no-headless`, `--slow-mo SECONDS`, `--no-adaptive-slow-mo`,
 `--page-load-timeout SECONDS`, `--chrome-profile DIR`, `--interactive-login`, `--chrome-path PATH`
 (also accepted by `login`). Without `--chrome-profile`, the session comes from the
 cookie environment variables, or from `~/.lijs/chrome-profile` when none is set (see
@@ -165,7 +189,7 @@ cookie environment variables, or from `~/.lijs/chrome-profile` when none is set 
 
 #### Output
 
-DATA is written to **stdout**; progress, metrics and errors go to **stderr**, so piping the data
+The scraped jobs or posts are written to **stdout**; progress, metrics and errors go to **stderr**, so piping the data
 stream stays clean.
 
 - `-f`, `--out-format {table,jsonl,json,csv}` — output format.
@@ -173,7 +197,7 @@ stream stays clean.
 - `--fields a,b,c` — comma-separated list of fields to emit.
 - `--all-fields` — emit every available field.
 - `--vertical` — render one field per line.
-- `--raw` — emit the raw record unformatted.
+- `--raw` — emit the raw record unformatted. In a vertical table this keeps the paragraphs of a text.
 
 When `--out-format` is omitted the format is inferred from the `--out-path` extension (`.csv`,
 `.json`, `.jsonl`); with no path it defaults to `table` on a TTY and `jsonl` when piped or written
@@ -182,6 +206,13 @@ to a file.
 In the `table` format on a TTY, URL fields are rendered as clickable terminal hyperlinks (OSC 8):
 columns show a compact label (host and last path segment) while clicking opens the full URL.
 Structured formats (`jsonl`/`json`/`csv`) always carry the full, unmodified URLs.
+
+`lijs posts` renders its `table` one field per line, with `author_name`, `author_headline`,
+`date_text`, `text`, `job_links` and `link`. Passing `--fields` without `--vertical` gives columns.
+
+The `table` format removes terminal control characters from every value, as people write these texts
+themselves. Structured formats keep the characters of the source: take care when printing them to a
+terminal.
 
 `hiring_team` holds people, so each format lays it out its own way:
 
@@ -200,9 +231,17 @@ An unknown (`None`) value is `null` in `json` and `jsonl`, and empty in `csv` an
 > ```shell script
 > lijs jobs "software engineer" --fields job_id,title,company,place,link -f jsonl
 > ```
+>
+> The same goes for `lijs posts`, whose every record names the author of a post: `author_name`,
+> `author_headline`, `author_link` and `author_connection_degree`, the `reshared_author_*` fields, and
+> often `text` and `reshared_text`. A `link` still leads to its author. Leave out what you do not need:
+>
+> ```shell script
+> lijs posts "software engineer" --fields posted_at,job_links -f jsonl
+> ```
 
-In the `table` format on a TTY, cell values are colour-coded per column (`title`, `company`,
-`place`, `date`, `link`) to make rows easier to scan; `--no-color` (or the `NO_COLOR` environment
+In the `table` format on a TTY, values are colour-coded per field (such as `title`, `company`,
+`place`, `date` and `link`) to make rows easier to scan; `--no-color` (or the `NO_COLOR` environment
 variable) disables it.
 
 #### Global flags
@@ -215,7 +254,7 @@ accepted on every subcommand, before or after it.
 | Code | Meaning |
 | --- | --- |
 | `0` | Success |
-| `1` | Error: a scrape error (an `ERROR` event, even when other jobs were written), `PageStructureError`, Google Chrome [not found](#google-chrome-was-not-found), or a `job` that could not be loaded, as when throttled, without being found or ruled out |
+| `1` | Error: a scrape error (an `ERROR` event, even when other jobs or posts were written), `PageStructureError`, Google Chrome [not found](#google-chrome-was-not-found), or a `job` that could not be loaded, as when throttled, without being found or ruled out |
 | `2` | Invalid session: the Chrome profile is missing or empty, no usable session in the profile or from the cookies, or LinkedIn refused it |
 | `3` | Job not found (`job`) |
 | `130` | `login` interrupted with Ctrl-C |
@@ -334,9 +373,10 @@ such as a container without user namespaces, `--no-sandbox` turns it off.
 
 #### Async
 
-`run` and `scrape_job` start an event loop of their own, so they cannot be called where one is
+`run`, `scrape_job` and `scrape_posts` start an event loop of their own, so they cannot be called where one is
 already running, such as a Jupyter notebook or an async application: they raise `RuntimeError`
-there. Await `run_async` and `scrape_job_async` instead, which take the same arguments.
+there. Await `run_async`, `scrape_job_async` and `scrape_posts_async` instead, which take the same
+arguments.
 Callbacks can be plain functions or coroutine functions; a coroutine is awaited before the run
 goes on. Either kind runs on the scraper's event loop, so a slow callback stalls the run: hand slow
 work to a thread with `await asyncio.to_thread(...)`.
@@ -446,6 +486,74 @@ search does, so it fills the same fields except for what only the search result 
 `is_actively_reviewing` is `True` or `None`, never `False`. `place` is the top line's full place (e.g. `'Milan, Lombardy,
 Italy'`) rather than the card's shorter one. `query`, `location`, `resolved_location` are empty and `job_index` is `-1`,
 as there is no search context.
+
+### Searching hiring posts
+
+Founders, hiring managers and recruiters often announce a role in a post. `scrape_posts` searches
+LinkedIn's posts and emits one `Events.POST_DATA` event, carrying an `EventPostData`, for each:
+
+```python
+from linkedin_jobs_scraper import LinkedinScraper
+from linkedin_jobs_scraper.events import Events, EventPostData
+from linkedin_jobs_scraper.filters import PostSortFilters, TimeFilters
+from linkedin_jobs_scraper.query import PostQuery, PostQueryFilters
+
+
+def on_post(post: EventPostData):
+    print('[ON_POST]', post.posted_at, post.author_headline, post.link, post.job_links)
+
+
+scraper = LinkedinScraper()
+scraper.on(Events.POST_DATA, on_post)
+scraper.on(Events.ERROR, lambda error: print('[ON_ERROR]', error))
+
+scraper.scrape_posts([
+    PostQuery('software engineer'),  # The latest 25 "Job posts"
+    PostQuery(
+        'data scientist',
+        limit=50,  # 0 for as many as there are, up to 500
+        filters=PostQueryFilters(
+            time=TimeFilters.WEEK,
+            sort_by=PostSortFilters.TOP,  # Default to LATEST
+            job_posts_only=False,  # Search every post. Default to True
+            author_title='Recruiter',
+            author_company_id=['1001', '1002'],  # One id, or a list of which any matches
+        ),
+    ),
+])
+```
+
+`BEGIN`, `METRICS`, `ERROR`, `END` and the session events fire as in a search of jobs, `METRICS` after
+each batch of posts. `BEGIN` carries no total and no location, as LinkedIn shows neither. Posts never
+fire `DATA`.
+
+What to expect of the search:
+
+- **No location filter.** LinkedIn has none for posts: the results reflect the language, the place and
+  the network of the signed-in account.
+- **`LATEST` is not strictly in order.** LinkedIn can show a post some days out of place. Sort on
+  `posted_at` when the order matters.
+- **"Job posts" are not all hiring posts.** LinkedIn also counts announcements such as "Starting a new
+  position" among them. Keep the posts whose `job_links` is not empty to leave most of them out; this
+  also leaves out the hiring posts that link no job.
+- **`limit=0` stops at 500 posts** per query.
+
+`EventPostData` is a `NamedTuple` with these fields. A string is `''` and a list `[]` when the post
+does not show it:
+
+* `query`: the search keywords.
+* `link`, `urn`: the post's url and LinkedIn identifier. One post can have both an `activity` and a `ugcPost` identifier, so `urn` may differ from the one seen elsewhere.
+* `author_name`, `author_headline`, `author_link`, `author_connection_degree`: who wrote the post, a person or a company, with the url of their page without query parameters and how the signed-in account is connected to them.
+* `date`, `posted_at`, `date_text`: the day (`YYYY-MM-DD`) and the time (`YYYY-MM-DDTHH:MM:SS+00:00`) of the post, both in UTC, and the age LinkedIn shows (e.g. `'3d'`). `posted_at` is `''` when the post's identifier could not be read, and `date` then comes from `date_text`.
+* `text`: the whole text of the post.
+* `reshared_author_name`, `reshared_author_headline`, `reshared_author_link`, `reshared_text`, `reshared_link`, `reshared_posted_at`: the same for the post it reshares, when it reshares one.
+* `job_links`: the LinkedIn jobs linked anywhere in the post, as `/jobs/view/<id>` urls that `lijs job` and `scrape_job` accept.
+* `external_links`: the links that leave LinkedIn. `lnkd.in` short links are not expanded.
+* `company_links`: the company pages the text mentions. Mentions inside a reshared post are left out, as they carry no url.
+* `reactions_count`, `comments_count`, `reposts_count`: how many of each, `None` when unknown.
+
+Authors are real, named individuals: store and share these records with that in mind. The CLI
+[writes them by default](#output) in its structured formats.
 
 ### Pinning a location by geoId
 
@@ -667,7 +775,7 @@ scraper.on(Events.NOT_FOUND, on_not_found)
 ## Adaptive rate limiting
 
 Requests failing with the status code 429 mean you are sending too many requests and LinkedIn is
-throttling them. `slow_mo` controls this: the seconds slept between jobs. Higher is safer, at
+throttling them. `slow_mo` controls this: the seconds slept between jobs, or between scrolls of posts. Higher is safer, at
 least `0.2`, default `0.8`.
 
 `slow_mo` sets the fastest the run will ever go, not a fixed delay: with `adaptive_slow_mo` on
@@ -687,7 +795,8 @@ The `METRICS` event reports both numbers:
 - `pace`: the delay currently slept between jobs.
 
 ## Filters
-It is possible to customize queries with the following filters:
+It is possible to customize a search of jobs with the following filters (for posts, see
+[Searching hiring posts](#searching-hiring-posts)):
 - TIME (`time`, date posted):
     * `DAY`
     * `WEEK`

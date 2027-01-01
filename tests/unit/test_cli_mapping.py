@@ -12,11 +12,13 @@ import pytest
 from linkedin_jobs_scraper.cli.args import parse_args
 from linkedin_jobs_scraper.cli.mapping import (
     EXPERIENCE_CHOICES,
+    SORT_CHOICES,
     TIME_CHOICES,
     TYPE_CHOICES,
     WORKPLACE_CHOICES,
     _member_to_kebab,
     build_locations,
+    build_post_query,
     build_query,
     build_query_filters,
     build_query_options,
@@ -26,6 +28,7 @@ from linkedin_jobs_scraper.cli.mapping import (
 from linkedin_jobs_scraper.filters import (
     ExperienceLevelFilters,
     OnSiteOrRemoteFilters,
+    PostSortFilters,
     TimeFilters,
     TypeFilters,
 )
@@ -34,6 +37,7 @@ from linkedin_jobs_scraper.query import Location, Query, QueryFilters, QueryOpti
 ENUM_CHOICE_CASES = [
     (TimeFilters, TIME_CHOICES),
     (TypeFilters, TYPE_CHOICES),
+    (PostSortFilters, SORT_CHOICES),
     (ExperienceLevelFilters, EXPERIENCE_CHOICES),
     (OnSiteOrRemoteFilters, WORKPLACE_CHOICES),
 ]
@@ -258,3 +262,49 @@ def test_describe_locations_renders_geo_ids() -> None:
         parse_args(['jobs', 'x', '--geo-id', '90000070', '--geo-id', '12345'])
     )
     assert labels == ['geoId:90000070', 'geoId:12345']
+
+
+# --- build_post_query -----------------------------------------------------
+
+
+def test_post_query_has_the_defaults_of_the_library() -> None:
+    query = build_post_query(parse_args(['posts', 'engineer']))
+    query.validate()
+
+    assert query.query == 'engineer'
+    assert query.limit == 25
+    assert query.filters.time is None
+    assert query.filters.sort_by is PostSortFilters.LATEST
+    assert query.filters.job_posts_only is True
+    assert query.filters.author_title is None
+    assert query.filters.author_company_id == []
+
+
+def test_post_query_carries_every_option() -> None:
+    query = build_post_query(
+        parse_args(
+            [
+                'posts',
+                'engineer',
+                '--limit=0',
+                '--time=week',
+                '--sort=top',
+                '--all-posts',
+                '--author-title=Recruiter',
+                '--author-company-id=1001,1002',
+            ]
+        )
+    )
+    query.validate()
+
+    assert query.limit == 0
+    assert query.filters.time is TimeFilters.WEEK
+    assert query.filters.sort_by is PostSortFilters.TOP
+    assert query.filters.job_posts_only is False
+    assert query.filters.author_title == 'Recruiter'
+    assert query.filters.author_company_id == ['1001', '1002']
+
+
+def test_an_empty_author_title_is_refused_rather_than_dropped() -> None:
+    with pytest.raises(ValueError, match='author_title'):
+        build_post_query(parse_args(['posts', 'engineer', '--author-title='])).validate()

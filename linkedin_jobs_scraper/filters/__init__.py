@@ -4,6 +4,7 @@ from .filters import (
     WORKPLACE_FACET,
     ExperienceLevelFilters,
     OnSiteOrRemoteFilters,
+    PostSortFilters,
     TimeFilters,
     TypeFilters,
 )
@@ -14,6 +15,7 @@ __all__ = [
     'WORKPLACE_FACET',
     'ExperienceLevelFilters',
     'OnSiteOrRemoteFilters',
+    'PostSortFilters',
     'TimeFilters',
     'TypeFilters',
 ]

@@ -4,6 +4,7 @@ from typing import NamedTuple
 
 class Events(Enum):
     DATA = 'scraper:data'
+    POST_DATA = 'scraper:post-data'
     METRICS = 'scraper:metrics'
     BEGIN = 'scraper:begin'
     END = 'scraper:end'
@@ -93,6 +94,39 @@ class EventData(NamedTuple):
     job_post_benefits: list[str] = []
     # ruff: ignore[RUF012] a NamedTuple default cannot be a ClassVar; records pass their own list
     hiring_team: list[HiringTeamMember] = []
+
+
+class EventPostData(NamedTuple):
+    """A LinkedIn post, with the post it reshares when it reshares one."""
+
+    query: str = ''  # The search keywords; '' for a post that did not come from a keyword search
+    link: str = ''
+    # Not unique across sources: LinkedIn can show one post under an activity and a ugcPost id
+    urn: str = ''
+    author_name: str = ''
+    author_headline: str = ''
+    author_link: str = ''  # '' for a post in a group, whose card links the group instead
+    author_connection_degree: str = ''
+    date: str = ''  # YYYY-MM-DD, in UTC
+    posted_at: str = ''  # YYYY-MM-DDTHH:MM:SS+00:00, '' when the post's id could not be read
+    date_text: str = ''
+    text: str = ''
+    reshared_author_name: str = ''
+    reshared_author_headline: str = ''
+    reshared_author_link: str = ''
+    reshared_text: str = ''
+    reshared_link: str = ''
+    reshared_posted_at: str = ''
+    # ruff: ignore[RUF012] a NamedTuple default cannot be a ClassVar; records pass their own list
+    job_links: list[str] = []
+    # ruff: ignore[RUF012] a NamedTuple default cannot be a ClassVar; records pass their own list
+    external_links: list[str] = []
+    # The companies the post mentions; a mention inside a reshared post carries no url
+    # ruff: ignore[RUF012] a NamedTuple default cannot be a ClassVar; records pass their own list
+    company_links: list[str] = []
+    reactions_count: int | None = None  # None when unknown
+    comments_count: int | None = None  # None when unknown
+    reposts_count: int | None = None  # None when unknown
 
 
 class EventMetrics:

@@ -17,7 +17,7 @@ from ..utils.url import get_job_id
 from .args import CliConfig, parse_args
 from .color import Colorizer, color_enabled
 from .events import Feedback, create_feedback, register_events
-from .mapping import build_query, build_scraper_kwargs
+from .mapping import build_post_query, build_query, build_scraper_kwargs
 from .output import OutputConfigError, Writer, create_writer
 from .spinner import Spinner, create_spinner
 
@@ -132,9 +132,12 @@ def _dispatch(config: CliConfig, writer: Writer, feedback: Feedback, spinner: Sp
         if config.subcommand == 'jobs':
             spinner.start('starting…')
             scraper.run(build_query(config))
-        else:
+        elif config.subcommand == 'job':
             spinner.start('loading job…')
             scraper.scrape_job(config.url_or_id, apply_link=config.apply_link)
+        elif config.subcommand == 'posts':
+            spinner.start('starting…')
+            scraper.scrape_posts(build_post_query(config))
     finally:
         writer.end()
         spinner.stop()

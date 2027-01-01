@@ -7,7 +7,7 @@ import asyncio
 import pytest
 
 from linkedin_jobs_scraper.config import Config
-from linkedin_jobs_scraper.events import Events
+from linkedin_jobs_scraper.events import EventPostData, Events
 from linkedin_jobs_scraper.exceptions import CallbackException
 from linkedin_jobs_scraper.linkedin_scraper import LinkedinScraper
 
@@ -99,3 +99,15 @@ def test_a_callback_with_a_parameter_of_its_own_default_is_accepted(
 def test_a_callback_taking_too_few_arguments_is_refused(scraper: LinkedinScraper) -> None:
     with pytest.raises(ValueError, match='DATA'):
         scraper.on(Events.DATA, lambda: None)
+
+
+def test_a_post_reaches_callbacks_of_one_argument(scraper: LinkedinScraper) -> None:
+    received: list[object] = []
+    scraper.on(Events.POST_DATA, received.append)
+    with pytest.raises(ValueError, match='POST_DATA'):
+        scraper.on(Events.POST_DATA, lambda: None)
+
+    post = EventPostData(link='https://www.linkedin.com/feed/update/urn:li:activity:1/')
+    asyncio.run(scraper._emit(Events.POST_DATA, post))
+
+    assert received == [post]

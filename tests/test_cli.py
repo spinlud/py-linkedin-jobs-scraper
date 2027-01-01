@@ -37,6 +37,12 @@ REQUIRED_NON_EMPTY_FIELDS = (
 # What the CLI prints before an ERROR event, which leaves the exit code at 0.
 ERROR_EVENT_PREFIX = '❌ error:'
 
+# What every scraped post must carry, with a non-empty value.
+REQUIRED_NON_EMPTY_POST_FIELDS = ('link', 'date', 'posted_at', 'author_name')
+
+# The most posts LinkedIn was seen to load with the page; more come only by scrolling.
+MAX_FIRST_PAGE_POSTS = 9
+
 _JOBS_VIEW_RE = re.compile(r'/jobs/view/')
 _DIGITS_RE = re.compile(r'\d+')
 
@@ -173,3 +179,19 @@ def test_job_not_found() -> None:
 
     assert 'job not found' in result.stderr
     assert missing_id in result.stderr
+
+
+def test_posts_search_past_the_first_page() -> None:
+    result = _run_cli('posts', 'hiring', '--limit', '25', '-f', 'jsonl', '--no-color')
+
+    assert result.returncode == 0, result.stderr
+    assert ERROR_EVENT_PREFIX not in result.stderr
+
+    records = _parse_jsonl(result.stdout)
+    assert MAX_FIRST_PAGE_POSTS < len(records) <= 25
+
+    for record in records:
+        for field in REQUIRED_NON_EMPTY_POST_FIELDS:
+            assert record[field], field
+        # A reshare or an attached job can come without a word of the author's
+        assert record['text'] or record['reshared_text'] or record['job_links']

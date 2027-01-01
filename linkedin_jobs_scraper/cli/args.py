@@ -12,8 +12,10 @@ import os
 from collections.abc import Collection
 from dataclasses import dataclass, field
 
+from ..strategies.posts_strategy import MAX_POSTS_CEILING
 from .mapping import (
     EXPERIENCE_CHOICES,
+    SORT_CHOICES,
     TIME_CHOICES,
     TYPE_CHOICES,
     WORKPLACE_CHOICES,
@@ -25,6 +27,7 @@ DEFAULT_SLOW_MO = 0.8
 DEFAULT_PAGE_LOAD_TIMEOUT = 20
 DEFAULT_LIMIT = 25
 DEFAULT_PAGE_OFFSET = 0
+DEFAULT_SORT = 'latest'
 
 OUTPUT_FORMATS = ('table', 'jsonl', 'json', 'csv')
 
@@ -62,15 +65,17 @@ class CliConfig:
     vertical: bool = False
     raw: bool = False
 
-    # jobs
+    # jobs and posts
     query: str = ''
+    limit: int = DEFAULT_LIMIT
+    time: str | None = None
+
+    # jobs
     location: list[str] = field(default_factory=list)
     geo_id: list[str] = field(default_factory=list)
-    limit: int = DEFAULT_LIMIT
     apply_link: bool = False
     skip_promoted_jobs: bool = False
     page_offset: int = DEFAULT_PAGE_OFFSET
-    time: str | None = None
     company_jobs_url: str | None = None
     company_id: str | None = None
     type: list[str] = field(default_factory=list)
@@ -82,6 +87,12 @@ class CliConfig:
 
     # job
     url_or_id: str = ''
+
+    # posts
+    sort: str = DEFAULT_SORT
+    all_posts: bool = False
+    author_title: str | None = None
+    author_company_id: list[str] = field(default_factory=list)
 
 
 def _package_version() -> str:
@@ -123,6 +134,29 @@ def _comma_separated_choice_action(allowed: Collection[str]) -> type[argparse.Ac
     return _Action
 
 
+class _NumericIdsAction(argparse.Action):
+    """An append action that also splits comma-separated ids in one option.
+
+    A token that is empty or not a number is refused: dropping it would search with fewer ids
+    than were asked for, or with none at all.
+    """
+
+    def __call__(
+        self,
+        parser: argparse.ArgumentParser,
+        namespace: argparse.Namespace,
+        values: object,
+        option_string: str | None = None,
+    ) -> None:
+        items: list[str] = list(getattr(namespace, self.dest) or [])
+        for raw_token in str(values).split(','):
+            token = raw_token.strip()
+            if not token.isascii() or not token.isdigit():
+                parser.error(f"argument {option_string}: invalid id: '{token}' (must be a number)")
+            items.append(token)
+        setattr(namespace, self.dest, items)
+
+
 def _add_chrome_arguments(group: argparse._ArgumentGroup) -> None:
     group.add_argument(
         '--chrome-path',
@@ -149,7 +183,8 @@ def _add_driver_arguments(parser: argparse.ArgumentParser) -> None:
         type=float,
         default=DEFAULT_SLOW_MO,
         metavar='SECONDS',
-        help='Floor on seconds slept between jobs (default: %(default)s)',
+        help='Floor on seconds slept between jobs, or between scrolls of posts '
+        '(default: %(default)s)',
     )
     group.add_argument(
         '--no-adaptive-slow-mo',
@@ -303,6 +338,47 @@ def _add_scrape_job_arguments(parser: argparse.ArgumentParser) -> None:
     )
 
 
+def _add_posts_arguments(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument('query', help='Search keywords')
+
+    options = parser.add_argument_group('options')
+    options.add_argument(
+        '--limit',
+        type=int,
+        default=DEFAULT_LIMIT,
+        metavar='N',
+        help=f'Maximum posts to scrape, 0 for as many as {MAX_POSTS_CEILING} '
+        '(default: %(default)s)',
+    )
+    options.add_argument(
+        '--sort',
+        choices=list(SORT_CHOICES),
+        default=DEFAULT_SORT,
+        help='Order of the posts (default: %(default)s)',
+    )
+
+    filters = parser.add_argument_group('filters')
+    filters.add_argument('--time', choices=list(TIME_CHOICES), default=None, help='Time posted')
+    filters.add_argument(
+        '--all-posts',
+        action='store_true',
+        help="Search every post, not only those LinkedIn classifies as 'Job posts'",
+    )
+    filters.add_argument(
+        '--author-title',
+        default=None,
+        metavar='TITLE',
+        help="Job title of the author, such as 'Recruiter'",
+    )
+    filters.add_argument(
+        '--author-company-id',
+        action=_NumericIdsAction,
+        default=None,
+        metavar='ID',
+        help='LinkedIn id of the company the author works at, repeatable or comma-separated',
+    )
+
+
 def _add_login_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         '--chrome-profile',
@@ -327,7 +403,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
 
     parser = argparse.ArgumentParser(
-        description='Scrape public LinkedIn job postings from the command line.',
+        description='Scrape public LinkedIn job postings and hiring posts from the command line.',
         parents=[color_parent],
     )
 
@@ -350,6 +426,13 @@ def build_parser() -> argparse.ArgumentParser:
     _add_driver_arguments(job)
     _add_output_arguments(job)
     _add_scrape_job_arguments(job)
+
+    posts = subparsers.add_parser(
+        'posts', help='Search and scrape hiring posts', parents=[color_parent]
+    )
+    _add_driver_arguments(posts)
+    _add_output_arguments(posts)
+    _add_posts_arguments(posts)
 
     login = subparsers.add_parser(
         'login', help='Sign in once into a reusable Chrome profile', parents=[color_parent]
@@ -402,6 +485,10 @@ def _namespace_to_config(namespace: argparse.Namespace) -> CliConfig:
         under_10_applicants=getattr(namespace, 'under_10_applicants', False),
         verified=getattr(namespace, 'verified', False),
         url_or_id=getattr(namespace, 'url_or_id', ''),
+        sort=getattr(namespace, 'sort', DEFAULT_SORT),
+        all_posts=getattr(namespace, 'all_posts', False),
+        author_title=getattr(namespace, 'author_title', None),
+        author_company_id=list(getattr(namespace, 'author_company_id', None) or []),
     )
 
 

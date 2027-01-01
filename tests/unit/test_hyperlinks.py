@@ -6,16 +6,20 @@ Writers and helpers are driven directly: no network, no browser, no tty required
 from __future__ import annotations
 
 import io
+import re
 
 import pytest
 
+from linkedin_jobs_scraper.cli import output as output_module
+from linkedin_jobs_scraper.cli.args import parse_args
 from linkedin_jobs_scraper.cli.output import (
     TableWriter,
     _compact_url,
     _hyperlink,
+    create_writer,
 )
 from linkedin_jobs_scraper.cli.spinner import Spinner
-from linkedin_jobs_scraper.events import EventData
+from linkedin_jobs_scraper.events import EventData, EventPostData
 
 
 def _disabled_spinner() -> Spinner:
@@ -138,3 +142,43 @@ def test_table_row_without_hyperlinks(capsys: pytest.CaptureFixture[str]) -> Non
     # Raw, uncompacted URL is shown.
     assert 'https://www.linkedin.com/jobs/view/4438317294' in out
     assert 'linkedin.com/…/' not in out
+
+
+# --- control characters and posts -----------------------------------------
+
+
+def test_hyperlink_target_cannot_end_its_own_envelope() -> None:
+    result = _hyperlink('https://example.com/\x07a\x9cb\x9dc', 'label')
+    assert result == '\x1b]8;;https://example.com/abc\x1b\\label\x1b]8;;\x1b\\'
+
+
+@pytest.mark.parametrize('layout', [['--vertical'], []])
+def test_posts_link_only_the_fields_that_hold_one_url(
+    layout: list[str], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    scalars = ['link', 'author_link', 'reshared_author_link', 'reshared_link']
+    lists = ['job_links', 'external_links', 'company_links']
+    monkeypatch.setattr(output_module, '_use_hyperlinks', lambda: True)
+    monkeypatch.setenv('COLUMNS', '400')
+    config = parse_args(
+        ['posts', 'x', '-f', 'table', '--fields', ','.join(scalars + lists), *layout]
+    )
+    writer = create_writer(config, _disabled_spinner())
+
+    writer.begin()
+    writer.write(
+        EventPostData(
+            link='https://example.com/link',
+            author_link='https://example.com/author_link',
+            reshared_author_link='https://example.com/reshared_author_link',
+            reshared_link='https://example.com/reshared_link',
+            job_links=['https://example.com/job/1', 'https://example.com/job/2'],
+            external_links=['https://example.com/external'],
+            company_links=['https://example.com/company'],
+        )
+    )
+    out = capsys.readouterr().out
+
+    targets = re.findall(r'\x1b]8;;([^\x1b]+)\x1b', out)
+    assert targets == [f'https://example.com/{name}' for name in scalars]
+    assert 'https://example.com/job/1, https://example.com/job/2' in out

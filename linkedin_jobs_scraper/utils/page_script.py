@@ -16,6 +16,7 @@ from time import monotonic
 from typing import TYPE_CHECKING, NamedTuple
 
 from .job_record import RawAnchor, RawJobDetails, RawJobRecord, RawPeopleGroup, RawPerson
+from .post_record import RawPostButton, RawPostCard, RawPostLink, RawPostSection
 
 if TYPE_CHECKING:
     from .browser import Page
@@ -179,6 +180,39 @@ def read_job_details(answer: object) -> RawJobDetails:
         'company_description_text': read_str(raw, 'company_description_text'),
         'people_settled': read_bool(raw, 'people_settled'),
         'people_groups': [_read_people_group(group) for group in read_list(raw, 'people_groups')],
+    }
+
+
+def _read_post_link(answer: object) -> RawPostLink:
+    raw = as_mapping(answer, 'post link')
+    return {'href': read_str(raw, 'href'), 'label': read_str(raw, 'label')}
+
+
+def _read_post_section(answer: object) -> RawPostSection:
+    raw = as_mapping(answer, 'post section')
+    return {
+        'author_link': read_str(raw, 'author_link'),
+        'author_texts': read_texts(raw, 'author_texts'),
+        'header_texts': read_texts(raw, 'header_texts'),
+        'text': read_str(raw, 'text'),
+        'links': [_read_post_link(link) for link in read_list(raw, 'links')],
+        'update_links': read_texts(raw, 'update_links'),
+    }
+
+
+def _read_post_button(answer: object) -> RawPostButton:
+    raw = as_mapping(answer, 'post button')
+    return {'label': read_str(raw, 'label'), 'text': read_str(raw, 'text')}
+
+
+def read_post_card(answer: object) -> RawPostCard:
+    raw = as_mapping(answer, 'post card')
+    return {
+        'key': read_str(raw, 'key'),
+        'tokens': read_texts(raw, 'tokens'),
+        'sections': [_read_post_section(section) for section in read_list(raw, 'sections')],
+        'links': [_read_post_link(link) for link in read_list(raw, 'links')],
+        'buttons': [_read_post_button(button) for button in read_list(raw, 'buttons')],
     }
 
 

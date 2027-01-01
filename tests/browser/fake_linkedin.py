@@ -25,6 +25,10 @@ SLOW_PATH = '/slow/'
 SLOW_DELAY = 3
 # A page answering with li_at expired, as LinkedIn retires a session
 SIGN_OUT_PATH = '/signed-out/'
+EXPIRED_SESSION = (
+    'li_at=deleted; Domain=.www.linkedin.com; Path=/; Secure; HttpOnly; '
+    'Expires=Thu, 01 Jan 1970 00:00:00 GMT'
+)
 # LinkedIn's sign in page, whoever asks for it
 SIGN_IN_PATH = '/login/'
 # A page showing nothing but its path, on a sign in path and on another one
@@ -45,6 +49,16 @@ class FakeLinkedin:
         self.throttled_once: set[str] = set()
         # Override for the parts of a search results page, when a test swaps the whole page
         self.search: tuple[str, ...] | None = None
+        # The parts of a page of posts
+        self.posts: tuple[str, ...] = pages.posts(*pages.POST_CARDS)
+        # The cards each scroll of a page of posts brings, batch after batch
+        self.post_batches: list[tuple[str, ...]] = []
+        # How many times each batch of posts is refused before it is served
+        self.post_refusals: dict[int, int] = {}
+        # Batches of posts answered, the first time they are asked for, by retiring the session
+        self.post_sign_outs: set[int] = set()
+        # Seconds a batch of posts takes to answer
+        self.posts_delay: float = 0
         # Whether every job's details come back in a shape the scraper cannot read
         self.details_changed = False
         # The people one can reach out to, on the details of every job
@@ -112,11 +126,7 @@ class FakeLinkedin:
                 sleep(self.picker_delay)
             handler.send_response(status)
             if path == SIGN_OUT_PATH:
-                handler.send_header(
-                    'Set-Cookie',
-                    'li_at=deleted; Domain=.www.linkedin.com; Path=/; Secure; HttpOnly; '
-                    'Expires=Thu, 01 Jan 1970 00:00:00 GMT',
-                )
+                handler.send_header('Set-Cookie', EXPIRED_SESSION)
             handler.send_header('Content-Type', 'text/html; charset=utf-8')
             handler.end_headers()
             for index, part in enumerate(parts):
@@ -128,14 +138,24 @@ class FakeLinkedin:
             pass
 
     def _answer_action(self, handler: BaseHTTPRequestHandler) -> None:
-        """The answer to the navigation request of a server-action apply button"""
+        """The answer to the navigation request of a server-action apply button, or to the
+        request a page of posts makes for more of them"""
         self.requests.append(Request(handler.path, dict(handler.headers.items())))
         length = int(handler.headers.get('Content-Length', '0'))
         body: object = json.loads(handler.rfile.read(length) or b'null')
         job_id = body.get('jobId') if isinstance(body, dict) else None
         session = SimpleCookie(handler.headers.get('Cookie', '')).get('li_at')
+        signs_out = False
 
-        if (
+        if urlsplit(handler.path).path == pages.PAGINATION_PATH:
+            batch = body.get('batch') if isinstance(body, dict) else None
+            assert isinstance(batch, int)
+            signs_out = batch in self.post_sign_outs
+            self.post_sign_outs.discard(batch)
+            is_signed_in = session is not None and session.value == SESSION and not signs_out
+            status, answer = self._more_posts(batch) if is_signed_in else (401, b'')
+            sleep(self.posts_delay)
+        elif (
             urlsplit(handler.path).path != pages.NAVIGATION_PATH
             or session is None
             or session.value != SESSION
@@ -147,6 +167,8 @@ class FakeLinkedin:
 
         try:
             handler.send_response(status)
+            if signs_out:
+                handler.send_header('Set-Cookie', EXPIRED_SESSION)
             handler.send_header('Content-Type', 'application/octet-stream')
             handler.send_header('Content-Length', str(len(answer)))
             handler.end_headers()
@@ -154,6 +176,14 @@ class FakeLinkedin:
         except OSError:
             # The browser left the page before the end of it
             pass
+
+    def _more_posts(self, batch: int) -> tuple[int, bytes]:
+        if self.post_refusals.get(batch, 0):
+            self.post_refusals[batch] -= 1
+            return 429, b''
+        # Nothing comes after the last batch
+        cards = self.post_batches[batch - 1] if batch <= len(self.post_batches) else ()
+        return 200, ''.join(cards).encode()
 
     def _search(self, geo_id: str | None) -> tuple[str, ...]:
         self._search_loads += 1
@@ -204,6 +234,9 @@ class FakeLinkedin:
 
         if path == '/jobs/search-results/':
             return 200, self._search_page(query)
+
+        if path == '/search/results/content/':
+            return 200, self.posts
 
         if path == pages.LOCATIONS_PATH:
             if self.picker_throttled_once:

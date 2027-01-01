@@ -1,4 +1,5 @@
 import asyncio
+import json
 import traceback
 from collections.abc import AsyncIterator, Callable, Sequence
 from contextlib import asynccontextmanager
@@ -18,13 +19,13 @@ from .exceptions import (
     ProxyAuthenticationError,
     UnresolvedLocationError,
 )
-from .filters import EMPLOYMENT_TYPE_FACET, EXPERIENCE_FACET, WORKPLACE_FACET
+from .filters import EMPLOYMENT_TYPE_FACET, EXPERIENCE_FACET, WORKPLACE_FACET, TimeFilters
 from .login import ensure_session
-from .query import Location, Query, QueryFilters, QueryOptions
-from .strategies import AuthenticatedStrategy
+from .query import Location, PostQuery, Query, QueryFilters, QueryOptions
+from .strategies import AuthenticatedStrategy, PostsStrategy
 from .utils.browser import BrowserOptions, Page, navigate, open_browser
 from .utils.browser_errors import BROWSER_ERRORS
-from .utils.constants import HOME_URL, JOBS_SEARCH_RESULTS_URL
+from .utils.constants import CONTENT_SEARCH_RESULTS_URL, HOME_URL, JOBS_SEARCH_RESULTS_URL
 from .utils.event_loop import require_no_running_loop
 from .utils.location_picker import is_worldwide
 from .utils.logger import debug, error, info, warn
@@ -43,6 +44,13 @@ from .utils.url import get_job_id, get_query_params
 # that returns an awaitable, a coroutine function among them, is awaited.
 Callback: TypeAlias = Callable[..., object]  # type: ignore[explicit-any]  # no one signature
 
+# Values of the Content search's datePosted parameter, which ANY leaves out
+POST_TIME_VALUES = {
+    TimeFilters.DAY: 'past-24h',
+    TimeFilters.WEEK: 'past-week',
+    TimeFilters.MONTH: 'past-month',
+}
+
 
 class Listener(TypedDict):
     cb: Callback
@@ -51,10 +59,11 @@ class Listener(TypedDict):
 
 class LinkedinScraper:
     """
-    The queries of a run are scraped one after another, each in a browser of its own. run() and
-    scrape_job() block until they are done; run_async() and scrape_job_async() are the same
-    work, for callers already inside an event loop. A callback may be a plain function or a
-    coroutine function; the run waits for it either way, so a slow callback slows the run.
+    The queries of a run are scraped one after another, each in a browser of its own. run(),
+    scrape_posts() and scrape_job() block until they are done; run_async(), scrape_posts_async()
+    and scrape_job_async() are the same work, for callers already inside an event loop. A callback
+    may be a plain function or a coroutine function; the run waits for it either way, so a slow
+    callback slows the run.
 
     Args:
         headless (bool): Run Chrome without a window.
@@ -167,6 +176,7 @@ class LinkedinScraper:
 
         self._emitter: dict[Events, list[Listener]] = {
             Events.DATA: [],
+            Events.POST_DATA: [],
             Events.ERROR: [],
             Events.METRICS: [],
             Events.BEGIN: [],
@@ -180,6 +190,7 @@ class LinkedinScraper:
         # Whether the chosen source actually holds a session is only known once a browser is
         # open, which is where AuthenticatedStrategy._authenticate says what is missing.
         self._strategy = AuthenticatedStrategy(self, self._emit)
+        self._posts_strategy = PostsStrategy(self._strategy)
 
     @staticmethod
     def _workplace_hint(location: str) -> str:
@@ -293,6 +304,41 @@ class LinkedinScraper:
 
         parsed = parsed._replace(query=urlencode(params))
         return parsed.geturl()
+
+    @staticmethod
+    def _build_posts_url(query: PostQuery) -> str:
+        """
+        Build content search url from a post query
+        :param query: PostQuery
+        :return: str
+        """
+
+        tag = f'[{query.query}]'
+        filters = query.filters
+        params: dict[str, str] = {}
+
+        # LinkedIn takes a list as compact JSON, and the author's title as plain text
+        if filters.job_posts_only:
+            params['contentType'] = '["jobs"]'
+
+        if filters.sort_by.value:
+            params['sortBy'] = f'["{filters.sort_by.value}"]'
+
+        if filters.time in POST_TIME_VALUES:
+            params['datePosted'] = POST_TIME_VALUES[filters.time]
+
+        if filters.author_title is not None:
+            params['authorJobTitle'] = filters.author_title
+
+        if filters.author_company_id:
+            params['authorCompany'] = json.dumps(filters.author_company_id, separators=(',', ':'))
+
+        if params:
+            params['origin'] = 'FACETED_SEARCH'
+            debug(tag, 'Applied post filters', params)
+
+        params = {'keywords': query.query, **params}
+        return urlparse(CONTENT_SEARCH_RESULTS_URL)._replace(query=urlencode(params)).geturl()
 
     async def _emit_refreshed_session(self, page: Page) -> None:
         """
@@ -464,6 +510,22 @@ class LinkedinScraper:
         # Emit END event
         await self._emit(Events.END)
 
+    async def _run_posts(self, query: PostQuery) -> None:
+        """
+        Run a search of posts in a browser of its own
+        :param query: PostQuery
+        :return: None
+        """
+
+        info('Starting new posts query', str(query))
+
+        async with self._failures_reported(f'[{query.query}]'), self._browser() as page:
+            await self._posts_strategy.run(page, LinkedinScraper._build_posts_url(query), query)
+            await self._emit_refreshed_session(page)
+
+        # Emit END event
+        await self._emit(Events.END)
+
     async def scrape_job_async(self, url_or_id: str, apply_link: bool = False) -> None:
         """
         Scrape a single job by its url or id, bypassing search and pagination
@@ -559,6 +621,49 @@ class LinkedinScraper:
         require_no_running_loop('run', 'run_async')
         asyncio.run(self.run_async(queries, options))
 
+    async def scrape_posts_async(self, queries: PostQuery | list[PostQuery]) -> None:
+        """
+        Search LinkedIn's posts with a query or a list of queries, one after another
+        :param queries: PostQuery | list[PostQuery]
+        :return: None
+        :raises PageStructureError: when LinkedIn's page no longer has the structure it reads
+        :raises ChromeNotFoundError: when the Chrome to drive is not installed
+        """
+
+        # Validate input
+        if queries is None:
+            raise ValueError('Parameter queries is missing')
+
+        if not isinstance(queries, list):
+            queries = [queries]
+
+        for query in queries:
+            if not isinstance(query, PostQuery):
+                raise ValueError(
+                    f'A query object must be an instance of class PostQuery, found {type(query)}'
+                )
+            query.validate()
+
+        await self._prepare_session()
+
+        self._strategy.start_run()
+
+        for query in queries:
+            await self._run_posts(query)
+
+    def scrape_posts(self, queries: PostQuery | list[PostQuery]) -> None:
+        """
+        Search LinkedIn's posts with a query or a list of queries, blocking until they are done
+        :param queries: PostQuery | list[PostQuery]
+        :return: None
+        :raises RuntimeError: when called inside a running event loop
+        :raises PageStructureError: when LinkedIn's page no longer has the structure it reads
+        :raises ChromeNotFoundError: when the Chrome to drive is not installed
+        """
+
+        require_no_running_loop('scrape_posts', 'scrape_posts_async')
+        asyncio.run(self.scrape_posts_async(queries))
+
     def on(self, event: Events, cb: Callback, once: bool = False) -> None:
         """
         Add callback for the given event
@@ -576,6 +681,7 @@ class LinkedinScraper:
 
         if event in (
             Events.DATA,
+            Events.POST_DATA,
             Events.ERROR,
             Events.METRICS,
             Events.SESSION_REFRESHED,

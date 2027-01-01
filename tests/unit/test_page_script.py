@@ -28,6 +28,7 @@ from linkedin_jobs_scraper.utils.page_script import (
     read_job_record,
     read_list,
     read_picker_state,
+    read_post_card,
     read_str,
     read_suggestions,
     read_texts,
@@ -254,6 +255,55 @@ def test_an_svg_anchor_names_its_link() -> None:
 
     with pytest.raises(PageAnswerError, match=r'^href: expected a string, found dict'):
         read_job_details({**DETAILS, 'anchors': [svg_anchor]})
+
+
+POST_LINK = {'href': 'https://www.linkedin.com/company/acme/', 'label': 'View company: Acme'}
+POST_SECTION = {
+    'author_link': 'https://www.linkedin.com/in/ada-example/',
+    'author_texts': ['Ada Example', '• 3rd+'],
+    'header_texts': ['Head of Engineering', '3d • '],
+    'text': 'We are hiring',
+    'links': [POST_LINK],
+    'update_links': [],
+}
+POST_BUTTON = {'label': 'Comment', 'text': '\u200b'}
+POST_CARD = {
+    'key': 'kA1b2C3',
+    'tokens': ['CgsI-replaceableCommentToolskA1b2C3'],
+    'sections': [POST_SECTION],
+    'links': [POST_LINK],
+    'buttons': [POST_BUTTON],
+}
+
+
+def test_a_post_card_is_read_as_the_page_gave_it() -> None:
+    assert read_post_card(POST_CARD) == POST_CARD
+
+
+@pytest.mark.parametrize('answer', [None, [], 'card'])
+def test_a_post_card_that_is_no_object_is_refused(answer: object) -> None:
+    with pytest.raises(PageAnswerError, match=r'^post card: expected an object'):
+        read_post_card(answer)
+
+
+@pytest.mark.parametrize(
+    'part, holder',
+    [
+        (POST_CARD, None),
+        (POST_SECTION, 'sections'),
+        (POST_LINK, 'links'),
+        (POST_BUTTON, 'buttons'),
+    ],
+)
+def test_a_post_card_names_its_wrong_or_missing_field(
+    part: dict[str, object], holder: str | None
+) -> None:
+    for field in part:
+        without = {key: value for key, value in part.items() if key != field}
+        for broken, message in (({**part, field: None}, 'expected'), (without, 'missing')):
+            answer = broken if holder is None else {**POST_CARD, holder: [part, broken]}
+            with pytest.raises(PageAnswerError, match=f'^{field}: {message}'):
+                read_post_card(answer)
 
 
 SUGGESTION = {'href': '/jobs/search-results/?geoId=90009885', 'text': 'Rome, Latium, Italy'}

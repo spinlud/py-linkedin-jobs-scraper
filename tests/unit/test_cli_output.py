@@ -29,7 +29,7 @@ from linkedin_jobs_scraper.cli.output import (
     resolve_format,
 )
 from linkedin_jobs_scraper.cli.spinner import Spinner
-from linkedin_jobs_scraper.events import EventData, HiringTeamMember
+from linkedin_jobs_scraper.events import EventData, EventPostData, HiringTeamMember
 
 _ANSI_RE = re.compile(r'\x1b\[[0-9;]*m')
 
@@ -773,3 +773,227 @@ def test_vertical_link_target_is_stripped_before_the_escape_codes() -> None:
     ]
     url = 'https://example.com/in/ada-example'
     assert line == f'hiring_team: \x1b]8;;{url}\x1b\\{url}\x1b]8;;\x1b\\'
+
+
+@pytest.mark.parametrize('vertical', [False, True])
+def test_table_strips_control_characters_of_every_field_of_a_job(vertical: bool) -> None:
+    record = _sample_record()._replace(
+        title='Engi\x1b[2Jneer', insights=['Re\x07mote', 'Full\x9b-time']
+    )
+    out = '\n'.join(_table_lines(record, ['title', 'insights'], vertical=vertical))
+
+    assert 'Engi[2Jneer' in out
+    assert 'Remote, Full-time' in out
+    assert not re.search(r'[\x00-\x09\x0b-\x1f\x7f-\x9f]', out)
+
+
+def test_table_raw_keeps_the_words_of_a_job_apart() -> None:
+    record = _team_record(_ADA._replace(headline='Builds\r\n\tthings\x07'))._replace(
+        title='foo\nbar', description='One\x1b \r\n\x07\n\tTwo\tThree  four\x9c', insights=['a\tb']
+    )
+    fields = ['title', 'description', 'insights', 'hiring_team']
+
+    columnar = _table_lines(record, fields, raw=True)
+    assert len(columnar) == 3
+    cells = re.split(r' {3,}', columnar[2].strip())
+    assert cells[0].endswith('  foo bar')
+    assert cells[1:3] == ['One Two Three  four', 'a b']
+
+    vertical = _table_lines(record, fields, vertical=True, raw=True)
+    assert vertical[1:7] == [
+        'title      : foo',
+        'bar',
+        'description: One ',
+        '',
+        ' Two Three  four',
+        'insights   : a b',
+    ]
+    assert ' · Builds things · ' in vertical[7]
+
+
+# --- posts ----------------------------------------------------------------
+
+_posts_config = partial(CliConfig, subcommand='posts')
+
+_POST_DEFAULT_TABLE_FIELDS = [
+    'author_name',
+    'author_headline',
+    'date_text',
+    'text',
+    'job_links',
+    'link',
+]
+
+
+def _post() -> EventPostData:
+    return EventPostData(
+        query='engineer',
+        link='https://example.com/feed/update/1',
+        urn='urn:li:activity:1',
+        author_name='Ada Example',
+        author_headline='Head of Talent',
+        date='2026-08-21',
+        date_text='3h',
+        text='We are hiring.\n\nSend me a message.',
+        job_links=['https://example.com/jobs/view/1', 'https://example.com/jobs/view/2'],
+        reactions_count=0,
+    )
+
+
+def _write_posts(config: CliConfig, *posts: EventPostData) -> None:
+    writer = create_writer(config, _disabled_spinner())
+    writer.begin()
+    for post in posts:
+        writer.write(post)
+    writer.end()
+
+
+def _posts_table(
+    monkeypatch: pytest.MonkeyPatch,
+    *posts: EventPostData,
+    fields: list[str] | None = None,
+    all_fields: bool = False,
+    vertical: bool = False,
+    raw: bool = False,
+) -> list[str]:
+    """The lines a table of the posts prints to a wide terminal, without colour."""
+    _fake_terminal_size(monkeypatch, 300)
+    config = _posts_config(
+        out_format='table', fields=fields, all_fields=all_fields, vertical=vertical, raw=raw
+    )
+    buffer = io.StringIO()
+    with contextlib.redirect_stdout(buffer):
+        _write_posts(config, *posts)
+    return buffer.getvalue().rstrip('\n').split('\n')
+
+
+def test_posts_table_is_vertical_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert _posts_table(monkeypatch, _post(), _post()._replace(author_name='Zoé Sample'))[:9] == [
+        '── Post 1 ──',
+        'author_name    : Ada Example',
+        'author_headline: Head of Talent',
+        'date_text      : 3h',
+        'text           : We are hiring. Send me a message.',
+        'job_links      : https://example.com/jobs/view/1, https://example.com/jobs/view/2',
+        'link           : https://example.com/feed/update/1',
+        '',
+        '── Post 2 ──',
+    ]
+
+
+def test_posts_table_has_columns_for_the_fields_asked_for(monkeypatch: pytest.MonkeyPatch) -> None:
+    lines = _posts_table(monkeypatch, _post(), fields=['author_name', 'text'])
+
+    assert lines[0].split() == ['index', 'author_name', 'text']
+    assert lines[2].split(maxsplit=1)[1].startswith('Ada Example ')
+    assert lines[2].endswith('We are hiring. Send me a message.'.ljust(145))
+
+
+def test_posts_table_with_fields_is_vertical_when_asked(monkeypatch: pytest.MonkeyPatch) -> None:
+    lines = _posts_table(monkeypatch, _post(), fields=['author_name'], vertical=True)
+
+    assert lines == ['── Post 1 ──', 'author_name: Ada Example']
+
+
+def test_posts_table_all_fields_are_those_of_a_post(monkeypatch: pytest.MonkeyPatch) -> None:
+    lines = _posts_table(monkeypatch, _post(), all_fields=True)
+
+    assert lines[0] == '── Post 1 ──'
+    assert [line.split(':')[0].strip() for line in lines[1:]] == list(EventPostData._fields)
+    # Zero is a count, unknown is not
+    assert lines[-3].split(': ')[1] == '0'
+    assert lines[-2].split(': ')[1] == ''
+
+
+def test_posts_table_has_a_section_per_query(monkeypatch: pytest.MonkeyPatch) -> None:
+    posts = [_post()._replace(query=query) for query in ('engineer', 'engineer', 'designer')]
+    lines = _posts_table(monkeypatch, *posts, fields=['query'])
+
+    assert [line.split() for line in lines if '─' not in line] == [
+        ['index', 'query'],
+        ['1', 'engineer'],
+        ['2', 'engineer'],
+        ['index', 'query'],
+        ['1', 'designer'],
+    ]
+
+
+def test_posts_table_raw_keeps_paragraphs_in_the_vertical_layout_only(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    post = _post()._replace(text='One\x1b[2J.\r\n\nTwo\x07.', external_links=['a\x9bb', 'c\x7fd'])
+
+    vertical = _posts_table(monkeypatch, post, raw=True)
+    assert vertical[4:7] == ['text           : One[2J.', '', 'Two.']
+
+    fields = ['text', 'external_links']
+    columnar = _posts_table(monkeypatch, post, raw=True, fields=fields)
+    assert columnar[2].split() == ['1', 'One[2J.', 'Two.', 'ab,', 'cd']
+
+
+def test_posts_table_raw_keeps_the_words_of_a_post_apart(monkeypatch: pytest.MonkeyPatch) -> None:
+    post = _post()._replace(
+        text='We are\nhiring.\r\n\r\n\tSend\tme\x07 a message.', external_links=['a\nb', 'c\x9c\td']
+    )
+    fields = ['text', 'external_links']
+
+    columnar = _posts_table(monkeypatch, post, raw=True, fields=fields)
+    assert len(columnar) == 3
+    assert 'We are hiring. Send me a message. ' in columnar[2]
+    assert 'a b, c d' in columnar[2]
+
+    vertical = _posts_table(monkeypatch, post, raw=True, vertical=True, fields=fields)
+    assert vertical[1:] == [
+        'text          : We are',
+        'hiring.',
+        '',
+        ' Send me a message.',
+        'external_links: a',
+        'b, c d',
+    ]
+
+
+def test_posts_table_colours_the_fields_that_are_not_links(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(output_module, '_use_color', lambda _config: True)
+    lines = _posts_table(monkeypatch, _post())
+
+    assert '\x1b[1mAda Example\x1b[0m' in lines[1]
+    assert '\x1b[32mHead of Talent\x1b[0m' in lines[2]
+    assert '\x1b[35m3h\x1b[0m' in lines[3]
+    assert '\x1b[36mhttps://example.com/feed/update/1\x1b[0m' in lines[6]
+
+
+def test_posts_fields_are_checked_against_those_of_a_post() -> None:
+    assert resolve_fields(_posts_config(), 'table') == _POST_DEFAULT_TABLE_FIELDS
+    assert resolve_fields(_posts_config(), 'jsonl') == list(EventPostData._fields)
+    assert resolve_fields(_posts_config(fields=['posted_at']), 'csv') == ['posted_at']
+    with pytest.raises(OutputConfigError, match="unknown field 'title'"):
+        resolve_fields(_posts_config(fields=['title']), 'csv')
+    with pytest.raises(OutputConfigError, match="unknown field 'posted_at'"):
+        resolve_fields(_config(fields=['posted_at']), 'csv')
+
+
+@pytest.mark.parametrize('suffix', ['json', 'jsonl'])
+def test_posts_json_holds_every_field_with_its_characters(tmp_path: Path, suffix: str) -> None:
+    path = tmp_path / f'out.{suffix}'
+    post = _post()._replace(text='We are\x1b[31m hiring.\n\nSend\x07 me a message.')
+    _write_posts(_posts_config(out_path=str(path), raw=True), post)
+
+    data = json.loads(path.read_text(encoding='utf-8'))
+    assert (data if suffix == 'jsonl' else data[0]) == post._asdict()
+
+
+def test_posts_csv_holds_every_field_with_its_characters(tmp_path: Path) -> None:
+    path = tmp_path / 'out.csv'
+    post = _post()._replace(text='We are\x1b[31m hiring.\n\nSend\x07 me a message.')
+    _write_posts(_posts_config(out_path=str(path), raw=True), post)
+
+    with path.open(encoding='utf-8', newline='') as stream:
+        rows = list(csv.DictReader(stream))
+    assert len(rows) == 1
+    assert list(rows[0]) == list(EventPostData._fields)
+    assert rows[0]['text'] == post.text
+    assert rows[0]['job_links'] == '|'.join(post.job_links)
+    assert (rows[0]['reactions_count'], rows[0]['comments_count']) == ('0', '')
