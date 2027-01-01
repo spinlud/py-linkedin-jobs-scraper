@@ -48,8 +48,8 @@ class RawPostButton(TypedDict):
 class RawPostCard(TypedDict):
     """The pieces collected from one post card.
 
-    key is what follows the card's key prefix, '' when it has none. tokens are the component keys
-    that may carry the post's id. The links of a section are those of its body, and those of the
+    key is what follows the card's key prefix. tokens are the component keys that may carry the
+    post's id. The links of a section are those of its body, and those of the
     card all it holds.
     """
 

@@ -8,6 +8,7 @@ from typing import NamedTuple
 from urllib.parse import urlencode
 
 from linkedin_jobs_scraper.utils.job_record import RawJobDetails, RawJobRecord
+from tests.post_ids import snowflake, token
 from tests.unit.test_apply_link import CAPTURED_APPLY_SITE, CAPTURED_NAVIGATION
 from tests.unit.test_job_details import (
     FRESH,
@@ -587,4 +588,134 @@ SERVER_ACTION_SEARCH = (
     '<div componentkey="SearchResultsMainContent" data-testid="lazy-column">'
     + _cards([_organic(job_id) for job_id in SERVER_ACTION_JOBS], JOB_CARD_KEY_PREFIX)
     + '</div>',
+)
+
+
+# The results of a Content search, shaped as the cards captured live, with every name, text and
+# id invented
+
+POST_ID = snowflake('2026-11-20T09:30:15')
+RESHARING_ID = snowflake('2026-11-16T07:00:00')
+RESHARED_ID = snowflake('2026-11-09T18:05:00')
+
+MORE = '<button data-testid="expandable-text-button"><span>\u2026</span><span> more</span></button>'
+
+
+def post_author(path: str, name: str, degree: str, *header: str) -> str:
+    """The links around an author's picture, name and header, and the lines of that header"""
+    href = f'https://www.linkedin.com{path}'
+    lines = ''.join(f'<p><span>{text}</span></p>' for text in (name, degree) if text)
+    return (
+        f'<a href="{href}"><figure><svg role="img" aria-label="View {name}"></svg></figure></a>'
+        f'<div><a href="{href}"><div aria-label="{name} Verified Profile {degree}">{lines}</div>'
+        f'</a>{"".join(f"<p>{line}</p>" for line in header)}'
+        f'<a href="{href}" aria-label="{name} Verified Profile {degree}"></a></div>'
+        f'<button aria-label="Follow {name}"><span>Follow</span></button>'
+        f'<button aria-label="Open control menu for post by {name}"></button>'
+    )
+
+
+def post_body(html: str) -> str:
+    return f'<p><span data-testid="expandable-text-box">{html}{MORE}</span></p>'
+
+
+def post_card(key: str, post_token: str, content: str, counts: tuple[str, str, str]) -> str:
+    """A card, whose component key is key as is, with the token of its post as its last piece"""
+    reactions, comments, reposts = counts
+    card_key = key.removeprefix('update-card-focus')
+    return (
+        f'<div role="listitem" componentkey="{key}"><div componentkey="{card_key}">'
+        f'<h2><span>Feed post</span></h2>{content}'
+        '<button aria-label="Reaction button state: no reaction">'
+        f'<span>{reactions}</span></button><button aria-label="Open reactions menu"></button>'
+        f'<button aria-label="Comment"><span>{comments}</span></button>'
+        f'<button aria-label="Repost"><span>{reposts}</span></button></div>'
+        f'<div componentkey="{post_token}-replaceableCommentTools{card_key}'
+        'FeedType_FLAGSHIP_SEARCH"></div></div>'
+    )
+
+
+def post_job(job_id: str) -> str:
+    return (
+        f'<a href="https://www.linkedin.com/jobs/view/{job_id}/?trackingId=q%3D&isJobSearch=false">'
+        '<figure></figure><p><span>Developer</span></p><p>Acme</p>'
+        '<button role="link"><span>View job</span></button></a>'
+    )
+
+
+SAFETY = 'https://www.linkedin.com/safety/go/?url='
+
+PERSON_POST = post_card(
+    'update-card-focuskA1-b2',
+    token(1, POST_ID),
+    post_author(
+        '/in/ada-example/',
+        'Ada Example',
+        '\u2022 3rd+',
+        '<span>Head of Engineering</span>',
+        f'<a aria-label="Visit my website" href="{SAFETY}https%3A%2F%2Fada%2Eexample">'
+        'Visit my website</a>',
+        '<span>with <a aria-label="View all collaborators" href="/search/results/content/">'
+        '<strong>3 others</strong></a>\u2022 3d \u2022 Edited \u2022 <svg></svg></span>',
+    )
+    + post_body(
+        '<strong>We are hiring.</strong><br><br>Write to <a aria-label="Open mailto:jobs@acme'
+        '.example" href="mailto:jobs@acme.example">us</a> or see '
+        f'<a aria-label="Open https://acme.example/jobs" href="{SAFETY}https%3A%2F%2Facme'
+        '%2Eexample%2Fjobs&amp;urlhash=x"><strong>https://acme.example/jobs</strong></a> at '
+        '<a aria-label="View company: Acme" href="https://www.linkedin.com/company/acme/?a=1">'
+        'Acme</a>'
+    )
+    + post_job('4438239210'),
+    ('8', '\u200b', '1,204'),
+)
+RESHARE_POST = post_card(
+    'update-card-focuskC3_d4',
+    token(2, RESHARING_ID),
+    post_author('/company/globex/', 'Globex', '', '<span>1w \u2022 <svg></svg></span>')
+    + post_body('Join my team')
+    + post_author(
+        '/in/bob-sample/',
+        'Bob Sample',
+        '\u2022 2nd',
+        '<span>Technical Leader</span>',
+        '<span>2w \u2022 <svg></svg></span>',
+    )
+    + f'<a href="https://www.linkedin.com/feed/update/urn:li:share:{RESHARED_ID}/">'
+    + post_body(
+        'Open role:<br><span role="link" aria-label="Open https://careers.example/7"><strong>'
+        'https://careers.example/7</strong></span>'
+    )
+    + f'</a>{post_job("4492629290")}',
+    ('\u200b', '1', '\u200b'),
+)
+# Its token is of no known shape
+UNDATED_POST = post_card(
+    'update-card-focuskE5',
+    'Zm9v',
+    post_author('/showcase/acme-jobs/', 'Acme Jobs', '', '<span>2h \u2022 <svg></svg></span>')
+    + post_body('Now hiring'),
+    ('3', '2', '1'),
+)
+POST_CARDS = (PERSON_POST, RESHARE_POST, UNDATED_POST)
+
+
+def unreadable_post(key: str) -> str:
+    """A card showing neither an author nor any content of a post"""
+    return post_card(f'update-card-focus{key}', token(1, POST_ID), '', ('', '', ''))
+
+
+def posts(*cards: str) -> tuple[str, ...]:
+    """A page of posts, whose cards after the first stream in"""
+    first, *rest = cards
+    return (
+        f'{HEAD}{NAVIGATION}<main id="workspace"><div data-testid="lazy-column">{first}',
+        f'{"".join(rest)}</div></main>',
+    )
+
+
+NO_POSTS = (
+    f'{HEAD}{NAVIGATION}<main id="workspace"><h2>No results found</h2>'
+    '<p>Try removing filters or rephrasing your search.</p>'
+    '<div><button>Edit search</button></div></main>',
 )

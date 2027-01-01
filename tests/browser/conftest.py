@@ -14,7 +14,7 @@ import pytest
 from patchright.async_api import Browser, BrowserContext, BrowserType, ProxySettings
 
 from linkedin_jobs_scraper.config import Config
-from linkedin_jobs_scraper.strategies import authenticated_strategy
+from linkedin_jobs_scraper.strategies import authenticated_strategy, posts_strategy
 from linkedin_jobs_scraper.utils import browser as browser_module
 from linkedin_jobs_scraper.utils import session_source
 
@@ -180,3 +180,4 @@ def _fixed_clock(monkeypatch: pytest.MonkeyPatch) -> None:
             return cls(2026, 11, 23, 18, 30, tzinfo=tz)
 
     monkeypatch.setattr(authenticated_strategy, 'datetime', FixedClock)
+    monkeypatch.setattr(posts_strategy, 'datetime', FixedClock)

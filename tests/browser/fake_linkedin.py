@@ -45,6 +45,8 @@ class FakeLinkedin:
         self.throttled_once: set[str] = set()
         # Override for the parts of a search results page, when a test swaps the whole page
         self.search: tuple[str, ...] | None = None
+        # The parts of a page of posts
+        self.posts: tuple[str, ...] = pages.posts(*pages.POST_CARDS)
         # Whether every job's details come back in a shape the scraper cannot read
         self.details_changed = False
         # The people one can reach out to, on the details of every job
@@ -204,6 +206,9 @@ class FakeLinkedin:
 
         if path == '/jobs/search-results/':
             return 200, self._search_page(query)
+
+        if path == '/search/results/content/':
+            return 200, self.posts
 
         if path == pages.LOCATIONS_PATH:
             if self.picker_throttled_once:
