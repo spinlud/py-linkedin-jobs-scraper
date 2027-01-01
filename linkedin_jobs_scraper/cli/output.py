@@ -168,7 +168,9 @@ FIELD_COLORS = _build_field_colors(_JOB_SCHEMA)
 _WHITESPACE_RE = re.compile(r'\s+')
 # C0, DEL and C1: the characters a terminal may act on instead of printing.
 _CONTROL_CHARACTERS_RE = re.compile(r'[\x00-\x1f\x7f-\x9f]')
-_CONTROL_CHARACTERS_BUT_NEWLINE_RE = re.compile(r'[\x00-\x09\x0b-\x1f\x7f-\x9f]')
+# The same but for \t, \n, \v, \f and \r, which separate words.
+_CONTROL_CHARACTERS_BUT_WHITESPACE_RE = re.compile(r'[\x00-\x08\x0e-\x1f\x7f-\x9f]')
+_WHITESPACE_WITH_BREAK_RE = re.compile(r'\s*[\t-\r]\s*')
 
 
 class OutputConfigError(ValueError):
@@ -423,11 +425,15 @@ def _strip_control_characters(value: object, keep_newlines: bool) -> object:
     """Drop from a prepared value what could restyle the terminal or break out of a
     hyperlink, as people write these strings themselves.
 
-    A hiring team member, who takes one line, never keeps a newline.
+    Tabs and line breaks become spaces, so that the words around them stay apart. With
+    keep_newlines the line breaks stay, as newlines. A hiring team member, who takes one line,
+    never keeps a newline.
     """
     if isinstance(value, str):
-        pattern = _CONTROL_CHARACTERS_BUT_NEWLINE_RE if keep_newlines else _CONTROL_CHARACTERS_RE
-        return pattern.sub('', value)
+        text = _CONTROL_CHARACTERS_BUT_WHITESPACE_RE.sub('', value)
+        if keep_newlines:
+            return re.sub(r'[\t\v\f]', ' ', re.sub(r'\r\n?', '\n', text))
+        return _WHITESPACE_WITH_BREAK_RE.sub(' ', text)
     if isinstance(value, list):
         return [_strip_control_characters(item, keep_newlines) for item in value]
     if isinstance(value, dict):

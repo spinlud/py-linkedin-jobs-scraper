@@ -787,6 +787,30 @@ def test_table_strips_control_characters_of_every_field_of_a_job(vertical: bool)
     assert not re.search(r'[\x00-\x09\x0b-\x1f\x7f-\x9f]', out)
 
 
+def test_table_raw_keeps_the_words_of_a_job_apart() -> None:
+    record = _team_record(_ADA._replace(headline='Builds\r\n\tthings\x07'))._replace(
+        title='foo\nbar', description='One\x1b \r\n\x07\n\tTwo\tThree  four\x9c', insights=['a\tb']
+    )
+    fields = ['title', 'description', 'insights', 'hiring_team']
+
+    columnar = _table_lines(record, fields, raw=True)
+    assert len(columnar) == 3
+    cells = re.split(r' {3,}', columnar[2].strip())
+    assert cells[0].endswith('  foo bar')
+    assert cells[1:3] == ['One Two Three  four', 'a b']
+
+    vertical = _table_lines(record, fields, vertical=True, raw=True)
+    assert vertical[1:7] == [
+        'title      : foo',
+        'bar',
+        'description: One ',
+        '',
+        ' Two Three  four',
+        'insights   : a b',
+    ]
+    assert ' · Builds things · ' in vertical[7]
+
+
 # --- posts ----------------------------------------------------------------
 
 _posts_config = partial(CliConfig, subcommand='posts')
@@ -904,7 +928,29 @@ def test_posts_table_raw_keeps_paragraphs_in_the_vertical_layout_only(
 
     fields = ['text', 'external_links']
     columnar = _posts_table(monkeypatch, post, raw=True, fields=fields)
-    assert columnar[2].split() == ['1', 'One[2J.Two.', 'ab,', 'cd']
+    assert columnar[2].split() == ['1', 'One[2J.', 'Two.', 'ab,', 'cd']
+
+
+def test_posts_table_raw_keeps_the_words_of_a_post_apart(monkeypatch: pytest.MonkeyPatch) -> None:
+    post = _post()._replace(
+        text='We are\nhiring.\r\n\r\n\tSend\tme\x07 a message.', external_links=['a\nb', 'c\x9c\td']
+    )
+    fields = ['text', 'external_links']
+
+    columnar = _posts_table(monkeypatch, post, raw=True, fields=fields)
+    assert len(columnar) == 3
+    assert 'We are hiring. Send me a message. ' in columnar[2]
+    assert 'a b, c d' in columnar[2]
+
+    vertical = _posts_table(monkeypatch, post, raw=True, vertical=True, fields=fields)
+    assert vertical[1:] == [
+        'text          : We are',
+        'hiring.',
+        '',
+        ' Send me a message.',
+        'external_links: a',
+        'b, c d',
+    ]
 
 
 def test_posts_table_colours_the_fields_that_are_not_links(
