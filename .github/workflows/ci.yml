@@ -19,7 +19,7 @@ jobs:
 
       # `latest-known` is the newest uv whose checksum this setup-uv commit carries, so uv moves
       # only when the pin does.
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: latest-known
 
@@ -40,7 +40,7 @@ jobs:
           persist-credentials: false
 
       # `python-version` sets UV_PYTHON, which takes precedence over the .python-version file.
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: latest-known
           python-version: ${{ matrix.python-version }}
@@ -56,7 +56,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: latest-known
 
