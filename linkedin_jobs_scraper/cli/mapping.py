@@ -12,10 +12,11 @@ from typing import TYPE_CHECKING, TypedDict, TypeVar
 from ..filters import (
     ExperienceLevelFilters,
     OnSiteOrRemoteFilters,
+    PostSortFilters,
     TimeFilters,
     TypeFilters,
 )
-from ..query import Location, Query, QueryFilters, QueryOptions
+from ..query import Location, PostQuery, PostQueryFilters, Query, QueryFilters, QueryOptions
 
 if TYPE_CHECKING:
     from .args import CliConfig
@@ -62,6 +63,7 @@ TIME_CHOICES = _kebab_map(TimeFilters)
 TYPE_CHOICES = _kebab_map(TypeFilters)
 EXPERIENCE_CHOICES = _kebab_map(ExperienceLevelFilters)
 WORKPLACE_CHOICES = _kebab_map(OnSiteOrRemoteFilters)
+SORT_CHOICES = _kebab_map(PostSortFilters)
 
 
 def build_scraper_kwargs(config: CliConfig) -> ScraperKwargs:
@@ -143,3 +145,18 @@ def build_query_options(config: CliConfig) -> QueryOptions:
 def build_query(config: CliConfig) -> Query:
     """Build a Query for the jobs subcommand."""
     return Query(query=config.query, options=build_query_options(config))
+
+
+def build_post_query(config: CliConfig) -> PostQuery:
+    """Build a PostQuery for the posts subcommand."""
+    return PostQuery(
+        query=config.query,
+        limit=config.limit,
+        filters=PostQueryFilters(
+            time=TIME_CHOICES[config.time] if config.time is not None else None,
+            sort_by=SORT_CHOICES[config.sort],
+            job_posts_only=not config.all_posts,
+            author_title=config.author_title,
+            author_company_id=config.author_company_id,
+        ),
+    )

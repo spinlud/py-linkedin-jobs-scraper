@@ -22,6 +22,7 @@ from linkedin_jobs_scraper.events import (
     EventData,
     EventMetrics,
     EventNotFound,
+    EventPostData,
     EventSession,
 )
 from linkedin_jobs_scraper.exceptions import InvalidCookieException
@@ -45,11 +46,14 @@ def _disabled_spinner() -> Spinner:
 
 
 def _feedback(
-    quiet: bool, is_tty: bool = True, colorizer: Colorizer | None = None
+    quiet: bool,
+    is_tty: bool = True,
+    colorizer: Colorizer | None = None,
+    subcommand: str = 'jobs',
 ) -> tuple[Feedback, FakeStream]:
     stream = FakeStream(is_tty=is_tty)
     color = colorizer if colorizer is not None else Colorizer(False)
-    return Feedback(quiet, stream, color, _disabled_spinner()), stream
+    return Feedback(quiet, stream, color, _disabled_spinner(), subcommand), stream
 
 
 def _metrics() -> EventMetrics:
@@ -342,7 +346,7 @@ def test_announce_shows_geo_ids_and_profile() -> None:
 
 
 def test_announce_for_single_job_subcommand() -> None:
-    feedback, stream = _feedback(quiet=False)
+    feedback, stream = _feedback(quiet=False, subcommand='job')
     config = CliConfig(subcommand='job', url_or_id='4012345678', apply_link=True)
     feedback.announce(config)
     output = stream.getvalue()
@@ -544,3 +548,67 @@ def test_main_falls_back_to_generic_line_without_reason(
 
     assert exit_code == 2
     assert _error_lines(captured.err) == ['❌ error: session invalid or refused']
+
+
+# --- posts ----------------------------------------------------------------
+
+
+_posts_config = partial(CliConfig, subcommand='posts')
+
+
+def _rows(output: str) -> dict[str, str]:
+    """The summary rows under the title, by label."""
+    rows = (line.split(maxsplit=1) for line in output.splitlines()[1:])
+    return dict(rows)
+
+
+def test_announce_posts_always_shows_the_filters_and_no_job_row() -> None:
+    feedback, stream = _feedback(quiet=False, subcommand='posts')
+    feedback.announce(_posts_config(query='engineer'), 'the default profile')
+    output = stream.getvalue()
+
+    assert output.startswith('🔍 engineer\n')
+    rows = _rows(output)
+    assert list(rows) == ['limit', 'filters', 'driver', 'session']
+    assert rows['limit'] == '25'
+    assert rows['filters'] == 'job-posts-only sort=latest'
+
+
+def test_announce_posts_shows_every_active_filter() -> None:
+    feedback, stream = _feedback(quiet=False, subcommand='posts')
+    feedback.announce(
+        _posts_config(
+            query='engineer',
+            all_posts=True,
+            sort='top',
+            time='week',
+            author_title='Recruiter',
+            author_company_id=['1001', '1002'],
+        )
+    )
+
+    assert _rows(stream.getvalue())['filters'] == (
+        'all-posts sort=top time=week author-title=Recruiter author-company-id=1001,1002'
+    )
+
+
+def test_announce_posts_is_silent_when_quiet() -> None:
+    feedback, stream = _feedback(quiet=True, subcommand='posts')
+    feedback.announce(_posts_config(query='engineer'))
+
+    assert stream.getvalue() == ''
+
+
+def test_a_posts_run_reports_its_metrics_and_neither_location_nor_total() -> None:
+    feedback, stream = _feedback(quiet=False, subcommand='posts')
+    feedback.on_begin(EventBegin())
+    assert stream.getvalue() == ''
+
+    feedback.on_metrics(_metrics())
+    feedback.on_data(EventPostData(author_name='Ada Example'))
+    feedback.on_end()
+
+    assert feedback.delivered is True
+    assert stream.getvalue() == (
+        'done: processed=3 failed=0 missed=0 skipped=0 throttled=0 pace=0.0s\n\n'
+    )

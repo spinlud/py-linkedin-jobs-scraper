@@ -1,6 +1,6 @@
 """Wire scraper events to the CLI output writer and to stderr feedback.
 
-DATA is routed to the output writer (stdout, owned by output.py). Every other event
+DATA and POST_DATA are routed to the output writer (stdout, owned by output.py). Every other event
 becomes human feedback on stderr through a Feedback object that also records the
 outcomes main() turns into an exit code.
 """
@@ -10,7 +10,15 @@ from __future__ import annotations
 import sys
 from typing import TYPE_CHECKING, TextIO
 
-from ..events import EventBegin, EventData, EventMetrics, EventNotFound, Events, EventSession
+from ..events import (
+    EventBegin,
+    EventData,
+    EventMetrics,
+    EventNotFound,
+    EventPostData,
+    Events,
+    EventSession,
+)
 from ..utils.browser import parse_proxy
 from .color import Colorizer, color_enabled
 from .mapping import describe_locations
@@ -33,17 +41,27 @@ class Feedback:
 
     Informational events (BEGIN, METRICS progress, END summary, SESSION_REFRESHED) obey
     --quiet; ERROR, NOT_FOUND, the session failure line and the unloaded job line always
-    print. DATA prints nothing here: the writer owns it, and it is only recorded. INVALID_SESSION
-    only records the outcome: main() prints the single session failure line through
+    print. DATA and POST_DATA print nothing here: the writer owns them, and they are only recorded.
+    INVALID_SESSION only records the outcome: main() prints the single session failure line through
     report_invalid_session once it knows the reason. Per-job METRICS drive the animated
     spinner's label; every standalone line is printed with the spinner cleared.
+
+    The subcommand decides what there is to say: a search of posts has no location and no total.
     """
 
-    def __init__(self, quiet: bool, stream: TextIO, colorizer: Colorizer, spinner: Spinner) -> None:
+    def __init__(
+        self,
+        quiet: bool,
+        stream: TextIO,
+        colorizer: Colorizer,
+        spinner: Spinner,
+        subcommand: str,
+    ) -> None:
         self._quiet = quiet
         self._stream = stream
         self._color = colorizer
         self._spinner = spinner
+        self._subcommand = subcommand
         self._metrics: EventMetrics | None = None
         self._sections = 0
         self._location_summaries: list[tuple[str, EventMetrics | None]] = []
@@ -121,6 +139,17 @@ class Feedback:
             segments.append('verified')
         return ' '.join(segments)
 
+    @staticmethod
+    def _format_post_filters(config: CliConfig) -> str:
+        segments = ['all-posts' if config.all_posts else 'job-posts-only', f'sort={config.sort}']
+        if config.time is not None:
+            segments.append(f'time={config.time}')
+        if config.author_title is not None:
+            segments.append(f'author-title={config.author_title}')
+        if config.author_company_id:
+            segments.append(f'author-company-id={",".join(config.author_company_id)}')
+        return ' '.join(segments)
+
     def _format_options(self, config: CliConfig) -> str:
         return (
             f'apply-link={self._on_off(config.apply_link)} '
@@ -154,7 +183,7 @@ class Feedback:
         """
         if self._quiet:
             return
-        if config.subcommand == 'job':
+        if self._subcommand == 'job':
             self._println(self._title(f'job {config.url_or_id}'))
             self._println(self._row('options', f'apply-link={self._on_off(config.apply_link)}'))
             self._println(self._row('driver', self._format_driver(config)))
@@ -163,17 +192,26 @@ class Feedback:
             return
 
         self._println(self._title(config.query or '(no keywords)'))
-        self._println(self._row('locations', self._format_locations(config)))
-        self._println(self._row('limit', str(config.limit)))
-        filters = self._format_filters(config)
-        if filters:
-            self._println(self._row('filters', filters))
-        self._println(self._row('options', self._format_options(config)))
+        if self._subcommand == 'posts':
+            self._println(self._row('limit', str(config.limit)))
+            self._println(self._row('filters', self._format_post_filters(config)))
+        else:
+            self._println(self._row('locations', self._format_locations(config)))
+            self._println(self._row('limit', str(config.limit)))
+            filters = self._format_filters(config)
+            if filters:
+                self._println(self._row('filters', filters))
+            self._println(self._row('options', self._format_options(config)))
         self._println(self._row('driver', self._format_driver(config)))
         if session is not None:
             self._println(self._row('session', session))
 
     def on_begin(self, begin: EventBegin) -> None:
+        if self._subcommand == 'posts':
+            if not self._quiet:
+                self._spinner.set_label('searching…')
+            return
+
         # Snapshot the location that just finished before advancing. This bookkeeping runs
         # regardless of --quiet; only the printing below is gated.
         if self._current_location is not None:
@@ -226,7 +264,7 @@ class Feedback:
         self._print_error(self._headline(message))
 
     # ruff: ignore[ARG002] a callback of this event takes its value
-    def on_data(self, data: EventData) -> None:
+    def on_data(self, data: EventData | EventPostData) -> None:
         self.delivered = True
 
     # ruff: ignore[ARG002] a callback of this event takes its value
@@ -310,13 +348,15 @@ class Feedback:
 def create_feedback(config: CliConfig, spinner: Spinner) -> Feedback:
     """Build the stderr Feedback, keying colour off stderr being a tty."""
     colorizer = Colorizer(color_enabled(config.no_color, sys.stderr))
-    return Feedback(config.quiet, sys.stderr, colorizer, spinner)
+    return Feedback(config.quiet, sys.stderr, colorizer, spinner, config.subcommand)
 
 
 def register_events(scraper: LinkedinScraper, writer: Writer, feedback: Feedback) -> None:
-    """Route DATA to the output writer and every event to the feedback object."""
+    """Route DATA and POST_DATA to the output writer and every event to the feedback object."""
     scraper.on(Events.DATA, writer.write)
     scraper.on(Events.DATA, feedback.on_data)
+    scraper.on(Events.POST_DATA, writer.write)
+    scraper.on(Events.POST_DATA, feedback.on_data)
     scraper.on(Events.BEGIN, feedback.on_begin)
     scraper.on(Events.METRICS, feedback.on_metrics)
     scraper.on(Events.ERROR, feedback.on_error)
