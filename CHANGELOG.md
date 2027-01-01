@@ -3,6 +3,29 @@
 Notable releases of `linkedin-jobs-scraper` are recorded here, in the format of
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [10.3.0] - 2027-01-01
+
+### Added
+
+- Hiring posts search: `scrape_posts()` and `scrape_posts_async()` take a `PostQuery` (or a list) and
+  emit an `EventPostData` on the new `Events.POST_DATA` for each post, with its author, text, dates,
+  links, counts and the post it reshares. By default it searches the latest posts LinkedIn classifies
+  as "Job posts"; `PostQueryFilters` changes that (`job_posts_only`, `sort_by` with
+  `PostSortFilters`) and filters by `time`, `author_title` and `author_company_id`. `limit=0` stops at
+  500 posts.
+- CLI: `lijs posts <query>`, with `--limit`, `--time`, `--sort`, `--all-posts`, `--author-title`,
+  `--author-company-id` and the driver and output flags of the other commands. Its table shows one
+  field per line unless `--fields` is given.
+
+  **Privacy:** posts name their authors and link to their profiles, and the CLI's `json`, `jsonl` and
+  `csv` output includes them by default. Pass `--fields` to leave them out.
+
+### Changed
+
+- CLI: the `table` format removes terminal control characters from every value, not only from
+  `hiring_team`. Newlines are kept in the vertical layout with `--raw`. `json`, `jsonl` and `csv` are
+  unchanged.
+
 ## [10.2.0] - 2026-12-30
 
 ### Added
