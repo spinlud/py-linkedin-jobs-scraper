@@ -93,7 +93,7 @@ _SNOWFLAKE_SHIFT = 22
 _RESHARED_PATH = re.compile(r'^/feed/update/urn:li:(?:share|ugcPost|activity):(?P<id>\d{1,20})/?$')
 _JOB_PATH = re.compile(r'^/jobs/view/(?:[^/]*-)?(?P<id>\d+)/?$')
 _COMPANY_PATH = re.compile(r'^/(?:company|showcase)/[^/]+')
-_AUTHOR_PATH = re.compile(r'^/(?:in|company|showcase)/[^/]+')
+_AUTHOR_PATH = re.compile(r'^/(?:in|company|school|showcase)/[^/]+')
 
 # The label of a link to a url, which a reshared post's span carries in place of a href
 _OPEN_LABEL = re.compile(r'^Open (?P<url>https?://\S+)$')
@@ -326,7 +326,7 @@ def _reshared_id(section: RawPostSection) -> tuple[str, str]:
     for url in section['update_links']:
         link = unquote(_without_query(url))
         match = _RESHARED_PATH.match(urlsplit(link).path)
-        if match:
+        if match and _is_linkedin(link):
             return link, _created_at(int(match['id'])).isoformat()
     return '', ''
 

@@ -164,6 +164,7 @@ class Search:
         refusals: list[bool | None],
         cards: list[object] | None = None,
         can_scroll: bool = True,
+        can_read_again: bool = True,
     ) -> None:
         self.scrolls: list[bool] = []
         self.waits: list[float] = []
@@ -177,7 +178,9 @@ class Search:
             if args and isinstance(args[0], EventMetrics):
                 self.metrics = args[0]
 
-        async def read_cards(*_args: object, **_kwargs: object) -> list[object]:
+        async def read_cards(*_args: object, **_kwargs: object) -> list[object] | None:
+            if self.scrolls and not can_read_again:
+                return None
             return [POST_CARD] if cards is None else cards
 
         async def scroll(_page: object, is_retry: bool) -> bool:
@@ -254,6 +257,29 @@ def test_results_that_cannot_be_scrolled_are_not_taken_for_their_end(
     search.run()
 
     assert 'could not be read after 3 scrolls' in caplog.text
+    assert 'the results have ended' not in caplog.text
+
+
+@pytest.mark.parametrize(
+    'refusals, reason',
+    [
+        ([False] * 3, 'could not be read after 3 scrolls'),
+        # A refusal is known whether or not the cards could be read
+        ([True] * 4, 'Raise slow_mo'),
+    ],
+)
+def test_cards_that_cannot_be_read_after_a_scroll_are_not_taken_for_the_end(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    refusals: list[bool | None],
+    reason: str,
+) -> None:
+    caplog.set_level('INFO', 'li:scraper')
+    search = Search(monkeypatch, refusals, can_read_again=False)
+
+    search.run()
+
+    assert reason in caplog.text
     assert 'the results have ended' not in caplog.text
 
 

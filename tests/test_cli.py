@@ -38,7 +38,7 @@ REQUIRED_NON_EMPTY_FIELDS = (
 ERROR_EVENT_PREFIX = '❌ error:'
 
 # What every scraped post must carry, with a non-empty value.
-REQUIRED_NON_EMPTY_POST_FIELDS = ('link', 'date', 'posted_at', 'author_name', 'text')
+REQUIRED_NON_EMPTY_POST_FIELDS = ('link', 'date', 'posted_at', 'author_name')
 
 # The most posts LinkedIn was seen to load with the page; more come only by scrolling.
 MAX_FIRST_PAGE_POSTS = 9
@@ -193,3 +193,5 @@ def test_posts_search_past_the_first_page() -> None:
     for record in records:
         for field in REQUIRED_NON_EMPTY_POST_FIELDS:
             assert record[field], field
+        # A reshare or an attached job can come without a word of the author's
+        assert record['text'] or record['reshared_text'] or record['job_links']

@@ -121,7 +121,7 @@ def test_a_person_s_post_with_an_attached_job() -> None:
     )
 
 
-@pytest.mark.parametrize('page', ['company', 'showcase'])
+@pytest.mark.parametrize('page', ['company', 'school', 'showcase'])
 def test_a_company_s_post_has_no_headline_and_no_degree(page: str) -> None:
     post = _parse(
         _card(
@@ -224,8 +224,15 @@ def test_a_reshare_is_kept_apart_from_the_post_it_reshares(kind: str) -> None:
     assert post.company_links == [f'{LINKEDIN}/company/acme/']
 
 
-def test_a_reshare_without_a_readable_link_keeps_its_other_fields() -> None:
-    inner = _section(**INNER_AUTHOR, update_links=[f'{LINKEDIN}/feed/update/urn:li:other:7/'])
+@pytest.mark.parametrize(
+    'url',
+    [
+        f'{LINKEDIN}/feed/update/urn:li:other:7/',
+        f'https://elsewhere.example/feed/update/urn:li:share:{RESHARED_ID}/',
+    ],
+)
+def test_a_reshare_without_a_readable_link_keeps_its_other_fields(url: str) -> None:
+    inner = _section(**INNER_AUTHOR, update_links=[url])
 
     post = _parse(_card(_section(), inner))
 

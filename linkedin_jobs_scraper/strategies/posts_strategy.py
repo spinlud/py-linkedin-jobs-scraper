@@ -662,15 +662,16 @@ class PostsStrategy:
             await asyncio.sleep(strategy.scraper.pacer.delay)
 
             scrolled = await PostsStrategy._scroll_to_end(page, scroll.is_stuck)
-            cards = (
-                await PostsStrategy._read_settled_cards(
-                    page, SCROLL_TIMEOUT, SCROLL_QUIET_PERIOD, scroll.keys, resources
-                )
-                or []
+            read = await PostsStrategy._read_settled_cards(
+                page, SCROLL_TIMEOUT, SCROLL_QUIET_PERIOD, scroll.keys, resources
             )
+            cards = read or []
             observed = await strategy._observe_resources(page, tag, resources)
             resources = observed.reading
             refused = observed.refused if scrolled else None
+            if read is None and not refused:
+                # Cards that could not be read are not known to hold nothing new
+                refused = None
             scroll.record(cards, refused)
 
     async def run(self, page: Page, search_url: str, query: PostQuery) -> None:

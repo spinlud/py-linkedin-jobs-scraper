@@ -1321,7 +1321,7 @@ class AuthenticatedStrategy:
         if await AuthenticatedStrategy._is_authenticated_session(
             page
         ) and not await AuthenticatedStrategy._is_guest_page(page):
-            warn(tag, 'The results page never rendered a job card or a results count, skip')
+            warn(tag, 'The results page never rendered its results, skip')
             debug(tag, await AuthenticatedStrategy._describe_page(page))
             return False
 
