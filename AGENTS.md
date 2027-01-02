@@ -33,6 +33,17 @@ Single-context layout (`GLOSSARY.md` + `docs/adr/` at the repo root). See `docs/
 - Push or delete a `v*` tag, yank a release, or approve a PR.
 - Edit the rulesets, the `pypi` environment or the repo settings.
 
+## Designing for users
+
+Every change serves both CLI users (interactive terminal and shell pipes) and Python API users.
+
+- **One vocabulary everywhere.** Keep one name per concept across Python APIs, `Event*` fields, CLI flags/choices, and the README. Derive kebab-case CLI tokens from enum names, and reuse existing field names and enums before introducing a synonym or near-duplicate.
+- **Easy defaults, low ceremony.** Running a command or method with only its primary argument should produce immediately useful output with safe pacing and automatic session discovery—no extra flags required to make common runs readable or safe.
+- **Composable by construction.** Keep stdout strictly for data and stderr for progress, warnings, and errors. When designing a new command or field, ensure any URL or identifier one command emits is accepted directly as input by the command that consumes it (e.g., `job_id`, `link`, and `job_links` → `lijs job` / `scrape_job`).
+- **Clean output in every format.** Design TTY `table` output for effortless scanning (vertical layout when records are wide or text-heavy, clickable URLs, control characters stripped, no dead columns for unrequested opt-in fields). Keep `json`/`jsonl` natively typed and `csv` cleanly parseable—never leaking raw Python reprs—and distinguish unknown (`None`) from observed empty (`0`, `[]`, `{}`).
+- **Fail fast with actionable feedback.** Validate inputs before launching Chrome, tell the user what to use instead when an argument is wrong or unsupported, and surface distinct failure modes via documented exit codes and events rather than silent empty success.
+- **Honest labels and privacy notes.** Name defaults and limits faithfully (e.g., LinkedIn's `Top` vs chronological sort, approximate dates, rounded counts, preview lists), and document any personal-data fields alongside how to omit them with `--fields`.
+
 ## Working with LinkedIn
 
 Most of these fail silently or cost the account, and offline tests stay green.
